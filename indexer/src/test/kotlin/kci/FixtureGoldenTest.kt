@@ -1,0 +1,212 @@
+package kci
+
+import kci.output.Graph
+import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.Nested
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * 골든 테스트: fixtures/ 의 샘플 MSA 를 인덱싱해서 "반드시 나와야 하는 사실" 을 확인한다.
+ * 같은 테스트를 -PfixtureKotlinVersion=1.9.25 / 2.2.0 / 2.5.0 으로 돌려 Kotlin 버전 독립성을 검증한다.
+ */
+class FixtureGoldenTest {
+    companion object {
+        private val fixtures = File(System.getProperty("fixtures.dir") ?: "../fixtures")
+        private val cache = HashMap<String, Graph>()
+        fun graph(service: String): Graph = cache.getOrPut(service) {
+            runIndex(File(fixtures, service), listOf("com/company/")).first
+        }
+
+        private const val P = "com.company.order"
+        private const val ORDER_SERVICE = "$P.app.OrderService"
+        private const val PLACE = "$ORDER_SERVICE#place(long,long,int)"
+        private const val CANCEL = "$ORDER_SERVICE#cancel(long,java.lang.String)"
+    }
+
+    private fun Graph.call(from: String, to: String) = calls.firstOrNull { it.from == from && it.to == to }
+    private fun Graph.assertCall(from: String, to: String, kind: String = "CALL", async: Boolean? = null) {
+        val c = call(from, to) ?: fail("호출 엣지 없음: $from -> $to\n실제: ${calls.filter { it.from == from }.map { it.to }}")
+        assertEquals(kind, c.kind, "$from -> $to kind")
+        if (async != null) assertEquals(async, c.async, "$from -> $to async")
+    }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("order-service 내부 호출")
+    inner class InternalCalls {
+        private val g = graph("order-service")
+
+        @Test
+        fun `동명 함수 save 와 findById 가 리시버 타입별로 구분된다`() {
+            g.assertCall(PLACE, "$P.domain.OrderRepository#save(java.lang.Object)")
+            g.assertCall(PLACE, "$P.domain.UserRepository#findById(java.lang.Object)")
+            assertTrue(g.call(PLACE, "$P.domain.OrderRepository#findById(java.lang.Object)") == null, "place 는 OrderRepository.findById 를 부르지 않는다")
+        }
+
+        @Test
+        fun `상속받은 메서드는 선언 위치를 기록한다`() {
+            val save = g.functions.first { it.id == "$P.domain.OrderRepository#save(java.lang.Object)" }
+            assertEquals(false, save.declared)
+            assertEquals("org.springframework.data.repository.CrudRepository", save.inheritedFrom)
+        }
+
+        @Test
+        fun `컨트롤러 → 서비스, 인터페이스 호출과 구현체`() {
+            g.assertCall("$P.api.OrderController#create($P.api.CreateOrderRequest)", PLACE)
+            g.assertCall(PLACE, "$P.payment.PaymentGateway#authorize(long,long)")
+            val impls = g.overrides.filter { it.iface == "$P.payment.PaymentGateway#authorize(long,long)" }
+            assertEquals(setOf("$P.payment.TossGateway#authorize(long,long)", "$P.payment.KakaoGateway#authorize(long,long)"), impls.map { it.impl }.toSet())
+            assertTrue(impls.first { it.impl.contains("Toss") }.primary)
+        }
+
+        @Test
+        fun `기본 인자 함수는 원래 함수로 합쳐진다`() {
+            assertTrue(g.functions.none { it.id.contains("\$default") || it.id.contains("\$lambda") || it.id.contains("\$suspendImpl") },
+                "합성 함수가 노드로 남으면 안 됨: ${g.functions.map { it.id }.filter { it.contains('$') }}")
+        }
+
+        @Test
+        fun `코루틴 launch 안의 호출은 바깥 suspend 함수에 비동기로 귀속된다`() {
+            val warmUp = "$ORDER_SERVICE#warmUp(long)"
+            g.assertCall(warmUp, "$P.domain.OrderRepository#count()", async = true)
+            g.assertCall(warmUp, "$P.domain.UserRepository#findById(java.lang.Object)", async = false)
+            assertEquals(true, g.functions.first { it.id == warmUp }.suspend)
+        }
+
+        @Test
+        fun `Spring 이벤트 발행 → 리스너 연결`() {
+            g.assertCall(PLACE, "$P.app.OrderPlacedListener#onPlaced($P.event.OrderPlacedEvent)", kind = "SPRING_EVENT")
+            val e = g.call(PLACE, "$P.app.OrderPlacedListener#onPlaced($P.event.OrderPlacedEvent)")!!
+            assertEquals("AFTER_COMMIT", e.detail?.get("phase"))
+        }
+
+        @Test
+        fun `데이터 클래스 접근자와 생성 메서드는 호출 엣지에서 제외된다`() {
+            assertTrue(g.calls.none { it.to.contains("#get") || it.to.contains("#component") || it.to.contains("#copy") },
+                "노이즈 엣지: ${g.calls.filter { it.to.contains("#get") }}")
+        }
+    }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("오류코드")
+    inner class ErrorCodes {
+        private val g = graph("order-service")
+
+        @Test
+        fun `직접 생성, orElseThrow 람다, 헬퍼 경유가 모두 THROWS 로 잡힌다`() {
+            val t = g.throws.map { Triple(it.from, it.errorCode.substringAfter('#'), it.via) }.toSet()
+            assertTrue(Triple(PLACE, "USER_NOT_FOUND", "direct") in t, "orElseThrow { BusinessException(USER_NOT_FOUND) }")
+            assertTrue(Triple(PLACE, "ORDER_LIMIT_EXCEEDED", "helper") in t, "fail(ORDER_LIMIT_EXCEEDED)")
+            assertTrue(Triple(CANCEL, "ORDER_NOT_FOUND", "direct") in t, "throw BusinessException(ORDER_NOT_FOUND)")
+        }
+
+        @Test
+        fun `오류코드 enum 의 코드와 메시지를 추출한다`() {
+            val e = g.errorCodes.first { it.name == "ORDER_LIMIT_EXCEEDED" }
+            assertEquals("O-1001", e.code)
+            assertEquals("주문 한도를 초과했습니다", e.message)
+        }
+
+        @Test
+        fun `예외 핸들러를 전달형과 고정형으로 분류한다`() {
+            val h = g.exceptionHandlers.associateBy { it.fn.substringAfter('#').substringBefore('(') }
+            assertEquals("PASS_THROUGH", h.getValue("handleBusiness").mode)
+            assertEquals("FIXED", h.getValue("handleValidation").mode)
+            assertEquals(listOf("$P.error.ErrorCode#INVALID_INPUT"), h.getValue("handleValidation").errorCodes)
+        }
+    }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("서비스 간 포트")
+    inner class CrossServicePorts {
+        @Test
+        fun `HTTP - Controller IN 과 Feign OUT 이 같은 키로 맞물린다`() {
+            val feign = graph("order-service").ports.first { it.kind == "HTTP" && it.dir == "OUT" }
+            assertEquals("payment-service", feign.targetService)
+            assertEquals("POST", feign.method)
+            assertEquals("/api/v1/payments/{*}", feign.path)
+
+            val payment = graph("payment-service")
+            assertEquals("payment-service", payment.service)
+            val endpoint = payment.ports.first { it.kind == "HTTP" && it.dir == "IN" }
+            assertEquals(feign.path, endpoint.path)
+            assertEquals(feign.method, endpoint.method)
+
+            val orders = graph("order-service").ports.filter { it.kind == "HTTP" && it.dir == "IN" }.map { "${it.method} ${it.path}" }.toSet()
+            assertEquals(setOf("POST /api/v1/orders", "POST /api/v1/orders/{*}/cancel"), orders)
+        }
+
+        @Test
+        fun `Kafka 발행 - 래퍼 경유(const 토픽)와 직접 발행(@Value 토픽)`() {
+            val out = graph("order-service").ports.filter { it.kind == "KAFKA" && it.dir == "OUT" }
+            val created = out.firstOrNull { it.topic?.value == "order.created" } ?: fail("order.created 발행 없음: $out")
+            assertEquals(PLACE, created.fn, "래퍼(publish)가 아니라 실제 호출자(place)가 발행자")
+            assertEquals("$P.event.OrderEventPublisher#publish(java.lang.String,java.lang.Object)", created.viaFunction)
+            assertEquals("OrderCreated", created.messageType?.simpleName)
+            assertEquals("EXACT", created.confidence)
+
+            val canceled = out.firstOrNull { it.topic?.value == "order.canceled" } ?: fail("order.canceled 발행 없음: $out")
+            assertEquals(CANCEL, canceled.fn)
+            assertEquals("\${app.topic.order-canceled}", canceled.topic?.raw)
+            assertEquals("OrderCanceled", canceled.messageType?.simpleName)
+            assertTrue(out.none { it.fn.contains("OrderEventPublisher") }, "래퍼 자체는 발행자로 남지 않는다")
+        }
+
+        @Test
+        fun `Kafka 수신 - 메서드 리스너, ConsumerRecord 제네릭, 클래스 레벨 KafkaHandler`() {
+            val g = graph("point-service")
+            val inPorts = g.ports.filter { it.kind == "KAFKA" && it.dir == "IN" }
+            fun port(fnPart: String) = inPorts.firstOrNull { it.fn.contains(fnPart) } ?: fail("$fnPart 수신 포트 없음: ${inPorts.map { it.fn }}")
+
+            port("onOrderCreated").let { assertEquals("order.created", it.topic?.value); assertEquals("point", it.group); assertEquals("OrderCreated", it.messageType?.simpleName) }
+            port("onOrderCanceled").let { assertEquals("order.canceled", it.topic?.value); assertEquals("OrderCanceled", it.messageType?.simpleName) }
+            port("OrderAuditConsumer#onCreated").let { assertEquals("order.created", it.topic?.value); assertEquals("point-audit", it.group); assertEquals("OrderCreated", it.messageType?.simpleName) }
+            // 공통 DTO 없음: 발행 쪽과 FQN 은 다르지만 단순 이름과 필드로 매칭 가능해야 한다
+            val pub = graph("order-service").ports.first { it.kind == "KAFKA" && it.topic?.value == "order.created" }.messageType!!
+            val sub = port("onOrderCreated").messageType!!
+            assertTrue(pub.fqn != sub.fqn)
+            assertEquals(pub.simpleName, sub.simpleName)
+            assertEquals(pub.fields, sub.fields)
+        }
+    }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("소스 매핑")
+    inner class SourceMapping {
+        private val g = graph("order-service")
+
+        @Test
+        fun `함수 소스에 어노테이션, KDoc, 본문 전체가 들어간다`() {
+            val place = g.functions.first { it.id == PLACE }
+            val src = assertNotNull(place.source)
+            assertTrue(src.trimStart().startsWith("/** 주문을 생성한다. */"), src)
+            assertTrue(src.contains("@Transactional"))
+            assertTrue(src.trimEnd().endsWith("}"))
+            assertTrue(src.contains("return order.id"))
+            assertEquals("주문을 생성한다.", place.kdoc)
+        }
+
+        @Test
+        fun `본문 없는 인터페이스 메서드(Feign)도 소스가 들어간다`() {
+            val pay = g.functions.first { it.id == "$P.client.PaymentClient#pay(long,$P.client.PayRequest)" }
+            val src = assertNotNull(pay.source)
+            assertTrue(src.contains("@PostMapping(\"/{orderId}\")") && src.contains("fun pay("), src)
+            assertTrue(src.trimEnd().endsWith("): PayResponse"), "다음 선언까지 넘어가면 안 됨: $src")
+        }
+
+        @Test
+        fun `선언된 함수는 모두 소스가 있다`() {
+            val missing = g.functions.filter { it.declared && it.origin == "project" && it.source == null }.map { it.id }
+            assertTrue(missing.isEmpty(), "소스 없음: $missing")
+        }
+    }
+}

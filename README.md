@@ -1,0 +1,87 @@
+# kotlin-code-indexer (reboot)
+
+Kotlin + Spring Boot MSA 코드의 **호출 그래프**를 뽑아 `graph.json` 으로 내보내는 인덱서.
+Neo4j 적재와 RAG 서빙은 기존 서버가 담당하고, 이 레포는 인덱서만 다룬다.
+
+## 왜 다시 만들었나
+
+| 이전 방식 | 문제 |
+|---|---|
+| tree-sitter | 타입을 몰라서 `OrderRepository.save` 와 `UserRepository.save` 를 구분 못 함 |
+| SCIP (semanticdb-kotlinc) | 회사 Kotlin 컴파일러에 플러그인으로 끼어들어서, 버전이 조금만 달라도 인덱스 생성 실패 |
+
+**이번 방식: 회사 CI 가 이미 컴파일한 `.class` 파일을 ASM 으로 읽는다.**
+회사 컴파일러에 개입하지 않으니 Kotlin 버전과 무관하다. (Kotlin 1.9.25 / 2.2.0 / 2.5.0 으로 컴파일한 결과를 같은 jar 로 검증함)
+
+## 사용법 (GitLab CI)
+
+새 Docker 이미지 없이, 기존 빌드 이미지(JDK 17+)에서 jar 하나로 돈다. 회사 `build.gradle` 은 건드리지 않는다.
+
+```yaml
+index-callgraph:
+  stage: index
+  image: <기존 빌드 잡과 같은 JDK17 + Gradle 이미지>
+  script:
+    - ./gradlew bootJar                      # 이미 빌드 잡이 있으면 그 산출물(build/)을 artifacts 로 받아도 됨
+    - curl -sSfL -o indexer.jar "$INDEXER_JAR_URL"   # GitLab Package Registry 등
+    - java -jar indexer.jar --base-package com.company --out graph.json
+    - curl -sSf -X POST "$INDEXER_API/ingest" -H "Authorization: Bearer $INGEST_TOKEN" -F file=@graph.json
+  artifacts:
+    paths: [graph.json, index-report.md]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+```
+
+```
+java -jar indexer.jar --base-package com.company [--project-root .] [--service 이름] [--out graph.json] [--report index-report.md] [--no-source]
+```
+
+- `--project-root` 아래의 **모든 서브모듈** `build/classes/kotlin/main` 을 찾는다.
+- 서비스 이름은 `spring.application.name` 에서 읽는다 (Feign `name` 과 맞물리는 키).
+- `build/libs` 의 bootJar 에서 `BOOT-INF/lib` 의 **사내 공통 jar**(base-package 로 시작하는 클래스를 가진 jar)도 분석한다.
+
+## 무엇을 뽑나
+
+| 항목 | 예시 |
+|---|---|
+| 호출 (`calls`) | `OrderService#place → OrderRepository#save` (리시버 타입별로 구분), 코루틴 `launch` 안의 호출은 `async=true` |
+| 구현체 (`overrides`) | `PaymentGateway#authorize → TossGateway#authorize (primary)` |
+| 오류코드 (`throws`) | `throw BusinessException(ErrorCode.X)`, `orElseThrow { ... }`, 헬퍼 `fail(ErrorCode.X)` 경유 |
+| 오류코드 내용 (`errorCodes`) | `ORDER_LIMIT_EXCEEDED = O-1001 "주문 한도를 초과했습니다"` |
+| 예외 핸들러 | `@ExceptionHandler` 를 전달형(`e.errorCode` 그대로 응답) / 고정형(핸들러가 코드 지정)으로 분류 |
+| HTTP 포트 | Controller = IN, Feign = OUT (`POST /api/v1/payments/{*}` → `payment-service`) |
+| Kafka 포트 | `KafkaTemplate.send` = OUT (래퍼 함수를 거쳐도 실제 호출자로 기록), `@KafkaListener`/`@KafkaHandler` = IN |
+| Spring 이벤트 | `publishEvent(X)` → `@EventListener`/`@TransactionalEventListener(X)` (phase 기록) |
+| 엔티티 접근 | Spring Data 리포지토리 호출을 READ/WRITE 로 |
+| 소스 | 함수마다 어노테이션·KDoc·본문 전체 원문 (`source`), 클래스 선언부 |
+
+서비스 간 연결은 인덱서가 하지 않는다. 각 서비스는 자기 `ports` 만 내보내고, **서버의 Linker 가 같은 키끼리 잇는다** (아래 참고).
+
+## 서버 Linker 매칭 규칙 (기존 서버에 구현할 부분)
+
+```
+HTTP : OUT(targetService, method, path)  ==  IN(service, method, path)       → EXACT
+KAFKA: 토픽 일치 + messageType.simpleName 일치                              → TYPE_NAME
+       토픽 일치 + messageType.fields 일치                                   → TYPE_SHAPE
+       토픽 일치 (그 토픽의 메시지 타입이 하나뿐)                              → TOPIC_ONLY
+```
+
+공통 DTO 가 없어도(서비스마다 같은 이름의 클래스를 복사) `simpleName` 과 `fields` 로 맞출 수 있게 둘 다 내보낸다.
+`confidence=UNRESOLVED` 포트와 `unresolved` 목록은 `index-report.md` 에도 나온다.
+
+## 개발
+
+```
+./gradlew :indexer:shadowJar                                  # indexer/build/libs/indexer.jar
+./gradlew :indexer:test                                       # fixtures 를 Kotlin 2.2.0 으로 빌드 후 골든 테스트
+./gradlew :indexer:test -PfixtureKotlinVersion=1.9.25 --rerun-tasks   # 다른 Kotlin 버전으로 검증
+```
+
+- `fixtures/` : 검증용 샘플 MSA (order → payment Feign, order → point Kafka, 오류코드, 예외 핸들러, 코루틴, Spring 이벤트)
+- `indexer/src/test/kotlin/kci/FixtureGoldenTest.kt` : "반드시 나와야 하는 엣지" 목록
+
+## 아직 안 된 것
+
+- 서버 `/ingest` + Linker (기존 서버 코드에 붙일 예정)
+- `@RetryableTopic` 재시도/DLT 토픽, `StreamBridge`, `RestTemplate`/`WebClient` 호출
+- 미해결 토픽/URL 수동 보완 파일(`links-override.yml`)
