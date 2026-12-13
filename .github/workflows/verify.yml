@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: "17" }
+        with: { distribution: temurin, java-version: "17", cache: gradle }
       - name: fixture(Kotlin ${{ matrix.kotlin }}) 빌드 + golden test
         run: ./gradlew :indexer:test -PfixtureKotlinVersion=${{ matrix.kotlin }} --no-daemon
       - name: fixture 클래스의 Kotlin metadata 버전 확인
@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: "17" }
+        with: { distribution: temurin, java-version: "17", cache: gradle }
       - name: indexer 빌드
         run: ./gradlew :indexer:shadowJar --no-daemon -q
       - name: spring-petclinic-kotlin clone + bootJar 빌드
