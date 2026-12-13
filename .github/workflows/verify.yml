@@ -1,0 +1,70 @@
+# 인덱서가 실제로 바이트코드에서 그래프를 뽑는지, 남의 머신(GitHub runner)에서 처음부터 재현한다.
+# 1) Kotlin 1.9.25 / 2.2.0 / 2.5.0 으로 fixture MSA 를 빌드해 golden test
+# 2) 공개 프로젝트 spring-petclinic-kotlin 을 clone → bootJar 빌드 → indexer 실행 → graph.json 업로드
+name: verify
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      petclinic_ref:
+        description: spring-petclinic-kotlin 커밋/브랜치
+        default: 326d803d115fe63a06230f2daac73bbb8dd50b97
+
+jobs:
+  golden:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kotlin: ["1.9.25", "2.2.0", "2.5.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: fixture(Kotlin ${{ matrix.kotlin }}) 빌드 + golden test
+        run: ./gradlew :indexer:test -PfixtureKotlinVersion=${{ matrix.kotlin }} --no-daemon
+      - name: fixture 클래스의 Kotlin metadata 버전 확인
+        run: |
+          f=$(find fixtures/order-service/build/classes -name 'OrderService.class' | head -1)
+          javap -v "$f" | grep -A3 'kotlin/Metadata' | head -5 || true
+      - name: fixture 인덱싱 결과
+        run: |
+          ./gradlew :indexer:shadowJar --no-daemon -q
+          mkdir -p out
+          for s in order payment point; do
+            java -jar indexer/build/libs/indexer.jar --project-root fixtures/$s-service \
+              --base-package com.company --service $s-service \
+              --out out/$s.json --report out/$s-report.md
+            cat out/$s-report.md >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: fixtures-graph-kotlin-${{ matrix.kotlin }}, path: out/ }
+
+  petclinic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: indexer 빌드
+        run: ./gradlew :indexer:shadowJar --no-daemon -q
+      - name: spring-petclinic-kotlin clone + bootJar 빌드
+        run: |
+          git clone https://github.com/spring-petclinic/spring-petclinic-kotlin.git pc
+          git -C pc checkout ${{ github.event.inputs.petclinic_ref || '326d803d115fe63a06230f2daac73bbb8dd50b97' }}
+          (cd pc && ./gradlew bootJar -x test --no-daemon -q)
+          ls -la pc/build/libs
+      - name: indexer 실행
+        run: |
+          mkdir -p out
+          time java -jar indexer/build/libs/indexer.jar --project-root pc \
+            --base-package org.springframework.samples.petclinic --service petclinic \
+            --out out/petclinic.json --report out/petclinic-report.md
+          cat out/petclinic-report.md >> "$GITHUB_STEP_SUMMARY"
+          echo '### HTTP 포트' >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.ports[] | "- `\(.method) \(.path)` → \(.fn)"' out/petclinic.json >> "$GITHUB_STEP_SUMMARY"
+          echo '### throws' >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.throws[] | "- \(.from) → \(.errorCode) (L\(.line))"' out/petclinic.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: petclinic-graph, path: out/ }
