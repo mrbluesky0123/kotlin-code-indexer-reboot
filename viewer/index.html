@@ -247,11 +247,12 @@ async function load(key){
  cur=key;for(const k in DS)$('ds-'+k).setAttribute('aria-pressed',String(k===key));
  if(!cache[key]){$('msg').style.display='grid';$('msg').textContent='그래프 데이터를 불러오는 중…';
   try{const gs=await Promise.all(DS[key].files.map(f=>(window.KCI_DATA?.[f]?Promise.resolve(window.KCI_DATA[f]):fetch('data/'+f+'.json').then(r=>{if(!r.ok)throw new Error(f+'.json '+r.status);return r.json()}))));cache[key]=build(key,gs)}
-  catch(err){$('msg').textContent='데이터를 불러오지 못했습니다: '+err.message;return}}
+  catch(err){$('msg').textContent='샘플 데이터를 불러오지 못했습니다. 위의 "graph.json 열기" 로 파일을 여세요.';return}}
  G=cache[key];lastW=$('wrap').clientWidth;$('note').textContent=DS[key].note+(window.KCI_PROV&&key!=='custom'?' · '+window.KCI_PROV:'');draw();figs();$('ttl').textContent=title();fit();select(DS[key].start,false);if(T.k<.85){T.k=.95;const n=G.N.get(DS[key].start);T.x=16;T.y=$('wrap').clientHeight/2-(n.y+NH/2)*T.k;apply()}
 }
 $('ds-msa').onclick=()=>load('msa');$('ds-custom').onclick=()=>load('custom');$('ds-kpay').onclick=()=>load('kpay');
-$('file').addEventListener('change',async ev=>{try{const gs=await Promise.all([...ev.target.files].map(f=>f.text().then(JSON.parse)));if(!gs.length)return;const sv=gs.map(g=>g.service);DS.custom.lanes=[sv[0],...sv.slice(1),'kafka'].filter((v,i,a)=>a.indexOf(v)===i);DS.custom.lanes.splice(Math.min(2,DS.custom.lanes.length-1),0,DS.custom.lanes.pop());cache.custom=build('custom',gs);const ns=[...cache.custom.N.values()];DS.custom.start=(ns.find(n=>n.role==='entry')||ns.find(n=>n.role==='listener')||ns[0])?.id;DS.custom.note=gs.map(g=>`${g.service} · indexer ${g.indexerVersion} · ${g.indexedAt}`).join('  /  ')+' — 이 브라우저에서만 읽었고 어디에도 올리지 않습니다.';$('ds-custom').hidden=false;load('custom')}catch(e){$('msg').style.display='grid';$('msg').textContent='파일을 읽지 못했습니다: '+e.message}});
+function loadGraphs(gs,note){const sv=gs.map(g=>g.service);DS.custom.lanes=[sv[0],...sv.slice(1),'kafka'].filter((v,i,a)=>a.indexOf(v)===i);DS.custom.lanes.splice(Math.min(2,DS.custom.lanes.length-1),0,DS.custom.lanes.pop());cache.custom=build('custom',gs);const ns=[...cache.custom.N.values()];DS.custom.start=(ns.find(n=>n.role==='entry')||ns.find(n=>n.role==='listener')||ns[0])?.id;DS.custom.note=gs.map(g=>`${g.service} · indexer ${g.indexerVersion} · ${g.indexedAt}`).join('  /  ')+' — '+note;$('ds-custom').hidden=false;load('custom')}
+$('file').addEventListener('change',async ev=>{try{const gs=await Promise.all([...ev.target.files].map(f=>f.text().then(JSON.parse)));if(!gs.length)return;loadGraphs(gs,'이 브라우저에서만 읽었고 어디에도 올리지 않습니다.')}catch(e){$('msg').style.display='grid';$('msg').textContent='파일을 읽지 못했습니다: '+e.message}});
 $('ds-pet').onclick=()=>load('pet');$('fit').onclick=()=>fit();
 const wrap=$('wrap');let drag=null;
 wrap.addEventListener('pointerdown',ev=>{drag={x:ev.clientX,y:ev.clientY,tx:T.x,ty:T.y,m:0};wrap.setPointerCapture(ev.pointerId)});
@@ -265,7 +266,9 @@ q.addEventListener('input',()=>{const t=q.value.trim().toLowerCase();if(!t||!G){
  res.replaceChildren(...hits.map(n=>h('button',{on:()=>{res.style.display='none';q.value='';select(n.id,true)},text:tops(n).join(' · ')})));res.style.display=hits.length?'block':'none'});
 q.addEventListener('keydown',ev=>{if(ev.key==='Enter'){res.querySelector('button')?.click()}if(ev.key==='Escape')res.style.display='none'});
 const ro=new ResizeObserver(()=>{const w=wrap.clientWidth;if(G&&Math.abs(w-lastW)>40){lastW=w;fit()}});ro.observe(wrap);
-load('msa');
+// indexer.jar --html / view 로 만든 파일: 그 그래프만 보여준다
+if(Array.isArray(window.KCI_GRAPHS)&&window.KCI_GRAPHS.length){for(const k of ['msa','pet','kpay'])$('ds-'+k).hidden=true;$('ds-custom').textContent=window.KCI_GRAPHS.length+'개 서비스';loadGraphs(window.KCI_GRAPHS,window.KCI_PROV||'indexer 가 만든 파일입니다. 외부로 아무것도 보내지 않습니다.')}
+else load('msa');
 }
 </script>
 </body>

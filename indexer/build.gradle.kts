@@ -38,6 +38,11 @@ tasks.withType<JavaCompile>().configureEach { options.release.set(17) }
 
 application { mainClass.set("kci.MainKt") }
 
+// 그래프 뷰어(단일 HTML)를 jar 에 넣는다: --html / view 명령이 데이터를 박아 넣어 graph.html 을 만든다
+tasks.processResources {
+    from(rootProject.file("viewer/index.html")) { into("kci"); rename { "viewer.html" } }
+}
+
 tasks.shadowJar {
     archiveFileName.set("indexer.jar")
     manifest { attributes["Implementation-Version"] = project.version }

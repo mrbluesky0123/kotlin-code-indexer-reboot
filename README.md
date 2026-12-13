@@ -41,6 +41,23 @@ java -jar indexer.jar --base-package com.company [--project-root .] [--service �
 - `build/libs` 의 bootJar 에서 `BOOT-INF/lib` 의 **사내 공통 jar**(base-package 로 시작하는 클래스를 가진 jar)도 분석한다.
 - 공통 모듈 소스가 서비스 밖에 있으면 `--extra-source` 로 넘기면 그 함수들에도 소스가 붙는다.
 
+## 내 PC 에서 바로 보기
+
+JDK 17 이상만 있으면 된다. 결과물은 전부 로컬 파일이고 어디에도 올리지 않는다.
+
+```bash
+# 1) 대상 서비스 빌드 (클래스 파일이 있어야 한다. bootJar 까지 하면 사내 공통 jar 도 분석)
+./gradlew bootJar -x test
+
+# 2) 서비스마다 인덱싱 + 그 서비스만 그린 HTML
+java -jar indexer.jar --project-root order-service --base-package com.company --out order.json --html order.html
+
+# 3) 여러 서비스를 합쳐서 서비스 간 HTTP/Kafka 연결까지 보기
+java -jar indexer.jar view --out all.html order.json payment.json point.json
+```
+
+`all.html` 을 브라우저로 열면 된다 (함수 클릭 → 소스, 도달 가능한 오류코드, 진입점).
+
 ## 무엇을 뽑나
 
 | 항목 | 예시 |

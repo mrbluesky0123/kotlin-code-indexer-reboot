@@ -70,6 +70,9 @@ jobs:
           jq -r '.throws[] | "- \(.from) → \(.errorCode) (L\(.line))"' out/petclinic.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with: { name: petclinic-graph, path: out/ }
+      - name: 내려받아 쓸 indexer.jar
+        uses: actions/upload-artifact@v4
+        with: { name: indexer-jar, path: indexer/build/libs/indexer.jar }
 
   # 위 두 잡이 GitHub 러너에서 만든 graph.json 을 그대로 박아 넣은 단일 HTML 뷰어
   viewer:
