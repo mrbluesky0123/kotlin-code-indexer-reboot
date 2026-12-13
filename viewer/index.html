@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kotlin 호출 그래프 뷰어</title>
+<meta name="claude:search" content="An interactive call-graph viewer for Kotlin Spring Boot services indexed from compiled bytecode. Pick a function node to trace its downstream calls, cross-service HTTP and Kafka links, reachable error codes and source code. Looks like a swimlane diagram with one lane per service, a sky-blue header and a side panel; also known as a code map or dependency graph explorer.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b1726);--ink:light-dark(#10223a,#e6eef6);--mute:light-dark(#5b6b80,#93a6ba);--line:light-dark(#d5dee8,#22384f);--lane:light-dark(#f3f8fc,#0f1f33);--sky:#4fb3e8;--skyd:light-dark(#1d7fb5,#7cc8f0);--org:#ff7a1a;--card:light-dark(#fff,#12253b);--inh:light-dark(#eef1f5,#1a2c42);--code:light-dark(#f6f9fc,#081321)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;word-break:keep-all;overflow-wrap:break-word;overflow-x:clip;display:flex;flex-direction:column}
+header{background:var(--sky);color:#0b1d33;padding:18px max(3vw,16px) 16px}
+h1{font:600 clamp(26px,3.2vw,40px)/1.08 Outfit,Inter,sans-serif;margin:0 0 6px;max-width:1100px}
+.note{margin:0;font-size:14px;opacity:.82}
+.figs{display:flex;flex-wrap:wrap;gap:6px 28px;margin-top:12px}
+.figs div{display:flex;flex-direction:column}
+.figs b{font:600 28px/1.1 Outfit,sans-serif}
+.figs span{font-size:13px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px max(3vw,16px);border-bottom:1px solid var(--line);position:relative}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;background:none;color:var(--ink);font:500 15px Inter,sans-serif;padding:0 14px;min-height:44px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible,input:focus-visible,.n:focus-visible{outline:3px solid var(--org);outline-offset:2px}
+#q{font:16px Inter,sans-serif;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);width:min(320px,100%)}
+.btn{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;min-height:44px;padding:0 14px;font:500 15px Inter,sans-serif;cursor:pointer}
+.key{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--mute);margin-left:auto}
+.key i{display:inline-block;width:26px;height:0;border-top:2px solid var(--ink);vertical-align:middle;margin-right:5px}
+#res{position:absolute;top:56px;left:max(3vw,16px);z-index:5;background:var(--card);border:1px solid var(--line);border-radius:10px;width:min(420px,92vw);box-shadow:0 8px 30px #0003;display:none}
+#res button{display:block;width:100%;text-align:left;border:0;background:none;color:var(--ink);padding:10px 12px;font:14px Inter,sans-serif;min-height:44px;cursor:pointer}
+#res button:hover{background:var(--lane)}
+main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,420px);min-height:0}
+#wrap{position:relative;min-height:0;overflow:hidden;touch-action:none;cursor:grab}
+#g{width:100%;height:100%;display:block;user-select:none}
+#msg{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute)}
+aside{border-left:1px solid var(--line);overflow:auto;padding:18px 20px 40px}
+aside h2{font:600 24px/1.15 Outfit,sans-serif;margin:2px 0 4px;overflow-wrap:anywhere}
+aside h3{font:600 15px Inter,sans-serif;margin:22px 0 8px}
+.kick{font-size:13px;color:var(--mute)}
+.file{font:13px "JetBrains Mono",ui-monospace,monospace;color:var(--mute);overflow-wrap:anywhere}
+.kdoc{border-left:3px solid var(--sky);padding:2px 10px;margin:10px 0;font-size:15px}
+.tag{display:inline-block;font-size:13px;font-weight:600;padding:2px 8px;border-radius:6px;background:var(--lane);margin:2px 4px 2px 0}
+.tag.http{background:var(--sky);color:#0b1d33}.tag.kafka{background:var(--ink);color:var(--bg)}.tag.err{background:var(--org);color:#1d0d00}
+.err{border:1px solid var(--line);border-left:4px solid var(--org);border-radius:8px;padding:10px 12px;margin:8px 0;background:var(--card)}
+.err b{font:600 17px Outfit,sans-serif}
+.err .m{font-size:15px}
+.path{display:flex;flex-wrap:wrap;gap:2px 4px;align-items:center;font-size:13px;margin-top:6px;color:var(--mute)}
+.path a,.lnk{color:var(--ink);text-decoration:none;border-bottom:1px dotted var(--mute);cursor:pointer;background:none;border-top:0;border-left:0;border-right:0;font:inherit;padding:0}
+.path .x{color:var(--skyd);font-weight:600}
+.hd{font-size:13px;margin-top:6px}
+ul.l{list-style:none;padding:0;margin:0}
+ul.l li{padding:5px 0;border-bottom:1px solid var(--line);font-size:14px;display:flex;gap:8px;justify-content:space-between}
+ul.l li span{color:var(--mute);flex:none}
+.code{display:flex;background:var(--code);border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:520px}
+.code pre{margin:0;padding:10px 0;font:13px/1.6 "JetBrains Mono",ui-monospace,monospace}
+.code .gut{padding:10px 8px 10px 10px;color:var(--mute);text-align:right;user-select:none;border-right:1px solid var(--line);flex:none}
+.code .src{padding:10px 12px;flex:1}
+.k{color:light-dark(#b0306f,#ff8fc6)}.s{color:light-dark(#2f7d32,#9be39f)}.c{color:var(--mute);font-style:italic}.a{color:var(--skyd)}
+/* graph */
+.lanebg{fill:var(--lane)}.lanet{fill:var(--mute);font:600 13px Inter,sans-serif}
+.n rect{fill:var(--card);stroke:var(--line);stroke-width:1.2}
+.n text{fill:var(--ink);font:12px Inter,sans-serif}.n .t2{font-weight:600;font-size:13px}
+.n.entry rect{fill:var(--sky);stroke:var(--sky)}.n.entry text{fill:#0b1d33}
+.n.listener rect{fill:var(--sky);stroke:var(--sky)}.n.listener text{fill:#0b1d33}
+.n.client rect{stroke:var(--skyd);stroke-width:2}
+.n.inherit rect{fill:var(--inh);stroke-dasharray:4 3}
+.n.topic rect{fill:var(--ink);stroke:var(--ink)}.n.topic text{fill:var(--bg)}
+.n.err rect{fill:var(--org);stroke:var(--org)}.n.err text{fill:#1d0d00}
+.n.tbl rect{fill:var(--inh);stroke:var(--mute)}
+.n{cursor:pointer}.n.sel rect{stroke:var(--org);stroke-width:3}
+.e{fill:none;stroke:var(--mute);stroke-width:1.4}
+.e.async{stroke-dasharray:6 4}.e.event{stroke-dasharray:2 4;stroke-width:2}
+.e.http{stroke:var(--skyd);stroke-width:2.6}.e.kafka{stroke:var(--skyd);stroke-width:2.6;stroke-dasharray:8 5}
+.e.throws{stroke:var(--org);stroke-dasharray:5 4}.e.db{stroke-dasharray:1 3}
+.el{font:600 12px Inter,sans-serif;fill:var(--ink);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.dim{opacity:.16}.hot{stroke:var(--ink);stroke-width:2.4;opacity:1}.e.hot.http,.e.hot.kafka{stroke:var(--skyd);stroke-width:3.4}.e.hot.throws{stroke:var(--org)}
+@media(max-width:900px){html,body{height:auto}main{grid-template-columns:minmax(0,1fr)}#wrap{height:62vh}aside{border-left:0;border-top:1px solid var(--line)}.key{margin-left:0}}
+</style>
+</head>
+<body>
+<header>
+<h1 id="ttl">주문 API 하나가 어디까지 닿는지 그래프로 봅니다</h1>
+<p class="note" id="note">컴파일된 .class 를 ASM 으로 읽은 결과입니다.</p>
+<div class="figs" id="figs"></div>
+</header>
+<div class="bar">
+<div class="seg" role="group" aria-label="데이터셋">
+<button id="ds-msa" aria-pressed="true">샘플 MSA · 3개 서비스</button>
+<button id="ds-pet" aria-pressed="false">spring-petclinic-kotlin</button>
+<button id="ds-custom" aria-pressed="false" hidden>내 파일</button>
+</div>
+<label class="btn" for="file" style="display:inline-flex;align-items:center">graph.json 열기</label><input id="file" type="file" accept=".json,application/json" multiple hidden>
+<input id="q" type="search" placeholder="함수 · 경로 · 토픽 · 오류코드 검색" autocomplete="off">
+<button class="btn" id="fit">전체 보기</button>
+<div class="key"><span><i></i>호출</span><span><i style="border-top-style:dashed"></i>코루틴 비동기</span><span><i style="border-top:3px dotted"></i>Spring 이벤트</span><span><i style="border-color:var(--skyd);border-top-width:3px"></i>서비스 간 HTTP</span><span><i style="border-color:var(--skyd);border-top:3px dashed var(--skyd)"></i>Kafka</span><span><i style="border-top:2px dashed var(--org)"></i>throw</span></div>
+<div id="res"></div>
+</div>
+<main>
+<div id="wrap"><svg id="g" role="img" aria-label="서비스별 레인으로 나눈 함수 호출 그래프"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs><g id="vp"></g></svg><div id="msg">그래프 데이터를 불러오는 중…</div></div>
+<aside id="side"><p class="kick">노드를 누르면 소스와 도달 가능한 오류코드가 여기 나옵니다.</p></aside>
+</main>
+<script>
+{
+const DS={
+ msa:{files:['order','payment','point'],lanes:['order-service','payment-service','kafka','point-service'],
+  start:'com.company.order.api.OrderController#create(com.company.order.api.CreateOrderRequest)',
+  note:'주문·결제·포인트는 인덱서 검증용으로 만든 샘플 서비스입니다. Kotlin 2.5.0 bootJar 3개를 각각 인덱싱한 뒤, 서버 쪽 Linker 규칙을 이 페이지에서 흉내 내 서비스끼리 이었습니다.'},
+ pet:{files:['petclinic'],lanes:['petclinic'],
+  start:'org.springframework.samples.petclinic.owner.OwnerController#showOwner(int,org.springframework.ui.Model)',
+  note:'spring-petclinic-kotlin 원본(Kotlin 2.5.0 · Spring Boot 4) 을 그대로 빌드해 JDK 17 에서 인덱싱했습니다. 단순 getter/setter 는 걸러지고 로직이 있는 것만 남습니다.'}
+};
+DS.custom={files:[],lanes:[],start:null,note:''};
+const NW=224,NH=46,CW=290,RH=64,LH=34,LG=18;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sn=fq=>{const s=String(fq||'');return s.slice(s.lastIndexOf('.')+1)};
+const cut=(s,n)=>s.length>n?s.slice(0,n-1)+'…':s;
+const h=(t,a,...kids)=>{const e=document.createElement(t);for(const k in a||{}){if(k==='on')e.onclick=a.on;else if(k==='text')e.textContent=a.text;else e.setAttribute(k,a[k])}for(const c of kids.flat())if(c!=null&&c!==false)e.append(c.nodeType?c:document.createTextNode(c));return e};
+const cache={};let lastW=0,G=null,cur='msa',sel=null,T={k:1,x:0,y:0};
+
+function build(key,graphs){
+ const N=new Map(),E=[],seen=new Set(),ecs=new Map(),handlers={},svcs=[];
+ const addE=(s,t,type,label,extra)=>{const k=s+'|'+t+'|'+type;if(seen.has(k))return;seen.add(k);E.push({s,t,type,label,...extra})};
+ for(const g of graphs){const svc=g.service;svcs.push(svc);handlers[svc]=g.exceptionHandlers||[];for(const ec of g.errorCodes||[])ecs.set(ec.id,ec)}
+ for(const g of graphs){
+  const svc=g.service,fm=new Map(g.functions.map(f=>[f.id,f]));
+  const fn=id=>{if(!N.has(id)){const f=fm.get(id);const [c,m]=id.split('#');N.set(id,{id,type:'fn',svc,f,cls:c,name:f?.name||m.split('(')[0],ports:[]})}return N.get(id)};
+  for(const c of g.calls){fn(c.from);fn(c.to);addE(c.from,c.to,c.kind==='SPRING_EVENT'?'event':c.async?'async':'call',c.kind==='SPRING_EVENT'?'event '+(c.detail?.phase||''):'',{line:c.line})}
+  for(const p of g.ports)fn(p.fn).ports.push(p);
+  for(const t of g.throws){if(!t.errorCode)continue;fn(t.from);const id='err:'+t.errorCode;if(!N.has(id))N.set(id,{id,type:'err',svc,code:t.errorCode,ec:ecs.get(t.errorCode)});addE(t.from,id,'throws','',{exception:t.exception,via:t.via,viaFunction:t.viaFunction,line:t.line})}
+  for(const a of g.entityAccess||[]){const r=(g.repositories||[]).find(r=>r.id===a.repository);const tb=r?.table||sn(a.entity);const id='tbl:'+svc+':'+tb;if(!N.has(id))N.set(id,{id,type:'tbl',svc,name:tb,entity:a.entity});const via=g.calls.find(c=>c.from===a.from&&c.to.startsWith(a.repository+'#'+a.method+'('));addE(via?via.to:a.from,id,'db',a.mode)}
+ }
+ const fns=[...N.values()].filter(n=>n.type==='fn'),port=(d,k)=>fns.flatMap(n=>n.ports.filter(p=>p.dir===d&&p.kind===k).map(p=>({n,p})));
+ const links=[],broken=[];
+ for(const {n,p} of port('OUT','HTTP')){const m=port('IN','HTTP').find(i=>i.n.svc===p.targetService&&i.p.method===p.method&&i.p.path===p.path);if(m){addE(n.id,m.n.id,'http',p.method+' '+p.path);links.push('http')}else broken.push(p)}
+ const outs=port('OUT','KAFKA'),ins=port('IN','KAFKA');
+ for(const v of new Set([...outs,...ins].map(x=>x.p.topic?.value).filter(Boolean))){
+  const id='topic:'+v;N.set(id,{id,type:'topic',svc:'kafka',name:v});
+  const pr=outs.filter(x=>x.p.topic.value===v);
+  for(const {n,p} of pr)addE(n.id,id,'kafka',p.messageType?.simpleName||'');
+  for(const {n,p} of ins.filter(x=>x.p.topic.value===v)){const mt=p.messageType;const f=JSON.stringify([...(mt?.fields||[])].sort());
+   const rule=!pr.length?'producer 없음':pr.some(x=>mt&&x.p.messageType?.simpleName===mt.simpleName)?'TYPE_NAME':pr.some(x=>mt&&JSON.stringify([...(x.p.messageType?.fields||[])].sort())===f)?'TYPE_SHAPE':'TOPIC_ONLY';
+   addE(id,n.id,'kafka',rule+(p.group?' · '+p.group:''),{rule,group:p.group});if(pr.length)links.push('kafka')}
+ }
+ for(const n of N.values()){if(n.type!=='fn')continue;const P=n.ports;n.role=P.some(p=>p.dir==='IN'&&p.kind==='HTTP')?'entry':P.some(p=>p.dir==='IN')?'listener':P.some(p=>p.dir==='OUT'&&p.kind==='HTTP')?'client':n.f&&n.f.declared===false?'inherit':'fn'}
+ for(const n of N.values())if(n.type==='err'){const e=E.find(e=>e.t===n.id);n.svc=N.get(e.s).svc}
+ for(const n of N.values())n.out=[],n.inn=[];
+ for(const e of E){N.get(e.s).out.push(e);N.get(e.t).inn.push(e)}
+ layout(N,DS[key].lanes.filter(l=>[...N.values()].some(n=>n.svc===l)));
+ return {N,E,handlers,svcs,links,broken};
+}
+function layout(N,lanes){
+ const memo=new Map(),stack=new Set();
+ const rank=n=>{if(memo.has(n.id))return memo.get(n.id);if(stack.has(n.id))return 0;stack.add(n.id);let r=0;for(const e of n.inn)r=Math.max(r,rank(N.get(e.s))+1);stack.delete(n.id);memo.set(n.id,r);return r};
+ for(const n of N.values())n.r=rank(n);
+ const cnt={};for(const n of N.values()){const k=n.svc+'|'+n.r;cnt[k]=(cnt[k]||0)+1}
+ let y=0;const top={},hgt={};
+ for(const l of lanes){const m=Math.max(1,...Object.entries(cnt).filter(([k])=>k.startsWith(l+'|')).map(([,v])=>v));top[l]=y;hgt[l]=LH+m*RH;y+=hgt[l]+LG}
+ const maxR=Math.max(0,...[...N.values()].map(n=>n.r));
+ for(let r=0;r<=maxR;r++)for(const l of lanes){
+  const grp=[...N.values()].filter(n=>n.r===r&&n.svc===l);
+  grp.forEach(n=>{const ps=n.inn.map(e=>N.get(e.s)).filter(p=>p.y!=null);n.b=ps.length?ps.reduce((a,p)=>a+p.y,0)/ps.length:n.id.length});
+  grp.sort((a,b)=>a.b-b.b||a.id.localeCompare(b.id)).forEach((n,i)=>{n.x=40+r*CW;n.y=top[l]+LH+i*RH})}
+ N.lanes=lanes.map(l=>({l,y:top[l],h:hgt[l]}));N.W=80+(maxR+1)*CW;N.H=y;
+}
+const tops=n=>{if(n.type==='topic')return['Kafka topic',n.name];if(n.type==='err')return[n.ec?.code||sn(n.code.split('#')[0]),n.code.split('#')[1]];if(n.type==='tbl')return['테이블',n.name];
+ const p=n.ports[0];const l1=n.role==='entry'?p.method+' '+p.path:n.role==='listener'?'@KafkaListener':n.role==='client'?'Feign → '+p.targetService:sn(n.cls);
+ return[l1,(n.role==='entry'||n.role==='listener'||n.role==='client'?sn(n.cls)+'.':'')+n.name+'()']};
+function draw(){
+ const {N,E}=G;let s='';
+ for(const L of N.lanes)s+=`<rect class="lanebg" x="0" y="${L.y}" width="${N.W}" height="${L.h}" rx="10"/><text class="lanet" x="14" y="${L.y+22}">${esc(L.l==='kafka'?'Kafka 토픽':L.l)}</text>`;
+ for(const [i,e] of E.entries()){const a=N.get(e.s),b=N.get(e.t);const x1=a.x+NW,y1=a.y+NH/2,x2=b.x,y2=b.y+NH/2;let d;
+  if(x2>x1)d=`M${x1} ${y1}C${x1+60} ${y1} ${x2-60} ${y2} ${x2} ${y2}`;else d=`M${x1} ${y1}C${x1+70} ${y1+90} ${x2-70} ${y2+90} ${x2} ${y2}`;
+  s+=`<path class="e ${e.type}" data-i="${i}" d="${d}" marker-end="url(#ar)"/>`;
+  if(e.label&&e.type!=='call'){const mx=(x1+x2)/2,my=(y1+y2)/2-6;s+=`<text class="el" data-i="${i}" x="${mx}" y="${my}" text-anchor="middle">${esc(cut(e.label,34))}</text>`}}
+ for(const n of N.values()){const [a,b]=tops(n);const cls=n.type==='fn'?n.role:n.type;
+  s+=`<g class="n ${cls}" data-id="${esc(n.id)}" tabindex="0" role="button" transform="translate(${n.x},${n.y})"><rect width="${NW}" height="${NH}" rx="9"/><text x="10" y="18">${esc(cut(a,32))}</text><text class="t2" x="10" y="36">${esc(cut(b,29))}</text><title>${esc(n.id)}</title></g>`}
+ $('vp').innerHTML=s;$('msg').style.display='none';
+}
+const apply=()=>$('vp').setAttribute('transform',`translate(${T.x},${T.y}) scale(${T.k})`);
+function fit(){const w=$('wrap').clientWidth,hh=$('wrap').clientHeight;T.k=Math.min(w/G.N.W,hh/G.N.H,1.1)*.96;T.x=(w-G.N.W*T.k)/2;T.y=(hh-G.N.H*T.k)/2;apply()}
+function center(n){const w=$('wrap').clientWidth,hh=$('wrap').clientHeight;T.k=Math.max(T.k,.75);T.x=w/2-(n.x+NW/2)*T.k;T.y=hh/2-(n.y+NH/2)*T.k;apply()}
+function bfs(start,dir){const par=new Map([[start,null]]),q=[start];while(q.length){const id=q.shift();for(const e of G.N.get(id)[dir]){const nx=dir==='out'?e.t:e.s;if(!par.has(nx)){par.set(nx,e);q.push(nx)}}}return par}
+const lbl=n=>n.type==='fn'?sn(n.cls)+'.'+n.name:tops(n).join(' ');
+function trail(par,id){const hops=[];let cur=id;while(par.get(cur)){const e=par.get(cur);hops.unshift(e);cur=e.s}return hops}
+function select(id,move){
+ const n=G.N.get(id);if(!n)return;sel=id;
+ const down=bfs(id,'out'),up=bfs(id,'inn');
+ document.querySelectorAll('#vp .n').forEach(g=>{const k=g.dataset.id;g.classList.toggle('sel',k===id);g.classList.toggle('dim',!down.has(k)&&!up.has(k))});
+ document.querySelectorAll('#vp [data-i]').forEach(p=>{const e=G.E[+p.dataset.i];const on=(down.has(e.s)&&down.has(e.t)&&down.get(e.t)===e)||(up.has(e.s)&&up.has(e.t)&&up.get(e.s)===e);p.classList.toggle('dim',!on);if(p.tagName==='path')p.classList.toggle('hot',on)});
+ panel(n,down,up);if(move)center(n);
+}
+const go=id=>h('button',{class:'lnk',on:()=>select(id,true),text:lbl(G.N.get(id))});
+function hl(src){const re=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|@[A-Za-z_]\w*|\b(?:fun|val|var|class|interface|object|data|enum|open|abstract|override|private|protected|internal|return|if|else|when|for|while|throw|try|catch|is|in|as|null|true|false|this|suspend|companion|lateinit|by|init|constructor)\b)/g;
+ let o='',l=0;for(const m of src.matchAll(re)){o+=esc(src.slice(l,m.index));const t=m[0];const c=t[0]==='/'?'c':t[0]==='"'?'s':t[0]==='@'?'a':'k';o+=`<span class="${c}">${esc(t)}</span>`;l=m.index+t.length}return o+esc(src.slice(l))}
+function code(src,start){const box=h('div',{class:'code'});const n=src.split('\n').length;const g=h('pre',{class:'gut'});g.textContent=Array.from({length:n},(_,i)=>start+i).join('\n');const p=h('pre',{class:'src'});p.innerHTML=hl(src);box.append(g,p);return box}
+function handlerFor(svc,exc,code){return (G.handlers[svc]||[]).find(hd=>hd.exceptions.includes(exc)||hd.errorCodes.includes(code))}
+function errCard(en,hops){
+ const ec=en.ec,last=hops[hops.length-1];const c=h('div',{class:'err'});
+ c.append(h('div',null,h('b',{text:(ec?.code?ec.code+' ':'')+en.code.split('#')[1]})));if(ec?.message)c.append(h('div',{class:'m',text:ec.message}));
+ const p=h('div',{class:'path'});hops.forEach((e,i)=>{if(i===0)p.append(go(e.s));if(G.N.get(e.t).type==='err')return;if(e.type==='http'||e.type==='kafka')p.append(h('span',{class:'x',text:e.type==='http'?' ⇢ '+e.label+' ⇢ ':' ⇢ '}));else p.append(' → ');p.append(go(e.t))});c.append(p);
+ const hd=handlerFor(en.svc,last.exception,en.code);
+ c.append(h('div',{class:'hd',text:hd?`${en.svc} · ${sn(hd.fn.split('#')[0])}.${hd.fn.split('#')[1].split('(')[0]} 가 받아서 ${hd.mode==='PASS_THROUGH'?'오류코드를 그대로 응답':'고정 코드로 응답'} (${hd.mode})`:`${en.svc} 에는 이 예외를 받는 @ExceptionHandler 가 없음${last.exception?' · '+sn(last.exception):''}${last.via==='helper'?' · '+sn(last.viaFunction?.split('#')[0])+'.'+last.viaFunction?.split('#')[1].split('(')[0]+' 경유':''}`}));
+ return c}
+function panel(n,down,up){
+ const A=$('side');A.replaceChildren();A.scrollTop=0;
+ const kind=n.type==='fn'?{entry:'HTTP 진입점',listener:'Kafka 리스너',client:'Feign 클라이언트',inherit:'상속 메서드 (선언 없음)',fn:'함수'}[n.role]:{err:'오류코드',topic:'Kafka 토픽',tbl:'DB 테이블'}[n.type];
+ A.append(h('div',{class:'kick',text:(n.svc==='kafka'?'Kafka':n.svc)+' · '+kind}),h('h2',{text:n.type==='fn'?sn(n.cls)+'.'+n.name+'()':tops(n).join(' · ')}));
+ if(n.type==='fn'){
+  if(n.f?.file)A.append(h('div',{class:'file',text:n.f.file+(n.f.lines?':'+n.f.lines[0]+'–'+n.f.lines[1]:'')}));
+  if(n.f?.inheritedFrom)A.append(h('div',{class:'file',text:'구현: '+n.f.inheritedFrom}));
+  const tags=h('div');for(const p of n.ports)tags.append(h('span',{class:'tag '+p.kind.toLowerCase(),text:p.kind==='HTTP'?`${p.dir} ${p.method} ${p.path}${p.targetService?' → '+p.targetService:''}`:`${p.dir} ${p.topic?.value} · ${p.messageType?.simpleName||'타입 미상'}${p.group?' · '+p.group:''}${p.viaFunction?' · '+sn(p.viaFunction.split('#')[0])+' 경유':''}`}));if(n.ports.length)A.append(tags);
+  if(n.f?.kdoc)A.append(h('div',{class:'kdoc',text:n.f.kdoc}));
+ }
+ if(n.type==='err'){const ec=n.ec;if(ec?.message)A.append(h('div',{class:'kdoc',text:ec.message}));A.append(h('div',{class:'file',text:n.code.replace('#','.')}))}
+ if(n.type==='topic'){const pr=n.inn,co=n.out;A.append(h('h3',{text:'보내는 쪽'}),h('ul',{class:'l'},pr.map(e=>h('li',null,go(e.s),h('span',{text:e.label||'타입 미상'})))),h('h3',{text:'받는 쪽 · Linker 규칙'}),h('ul',{class:'l'},co.map(e=>h('li',null,go(e.t),h('span',{text:e.label})))))}
+ const errs=[...down.keys()].filter(k=>k!==n.id&&G.N.get(k).type==='err');
+ if(errs.length){A.append(h('h3',{text:`여기서 닿는 오류코드 ${errs.length}종`}));for(const k of errs)A.append(errCard(G.N.get(k),trail(down,k)))}
+ if(n.type==='err'){A.append(h('h3',{text:'던지는 곳'}),h('ul',{class:'l'},n.inn.map(e=>h('li',null,go(e.s),h('span',{text:sn(e.exception)+(e.via==='helper'?' · 헬퍼':'')})))))}
+ const entries=[...up.keys()].filter(k=>k!==n.id&&['entry','listener'].includes(G.N.get(k).role));
+ if(entries.length){A.append(h('h3',{text:'이 지점에 닿는 진입점'}),h('ul',{class:'l'},entries.map(k=>{const m=G.N.get(k),p=m.ports.find(p=>p.dir==='IN');return h('li',null,go(k),h('span',{text:p.kind==='HTTP'?p.method+' '+p.path:p.topic?.value}))})))}
+ if(n.type==='fn'){
+  const cs=n.out.filter(e=>['call','async','event','http','kafka'].includes(e.type));if(cs.length)A.append(h('h3',{text:'호출하는 것'}),h('ul',{class:'l'},cs.map(e=>h('li',null,go(e.t),h('span',{text:(e.type==='call'?'':e.type+' ')+(e.line?'L'+e.line:'')})))));
+  const cb=n.inn.filter(e=>e.type!=='kafka'||true);if(cb.length)A.append(h('h3',{text:'호출되는 곳'}),h('ul',{class:'l'},cb.map(e=>h('li',null,go(e.s),h('span',{text:e.type==='call'?(e.line?'L'+e.line:''):e.type})))));
+  if(n.f?.source){A.append(h('h3',{text:'소스'}),code(n.f.source,n.f.lines?.[0]||1))}else if(n.role==='inherit')A.append(h('p',{class:'kick',text:'Spring Data 등 라이브러리 메서드라 프로젝트 소스가 없습니다. 오너 타입이 리시버의 정적 타입이라 OrderRepository.save 와 UserRepository.save 가 따로 잡힙니다.'}))
+ }
+}
+function figs(){const {N,E,svcs,links}=G;const v=[...N.values()];const F=[[svcs.length,'서비스'],[v.filter(n=>n.type==='fn').length,'함수 노드'],[E.filter(e=>['call','async','event'].includes(e.type)).length,'서비스 내부 호출'],[links.length,'서비스 간 연결'],[v.filter(n=>n.type==='err').length,'오류코드']];
+ $('figs').replaceChildren(...F.map(([b,s])=>h('div',null,h('b',{text:String(b)}),h('span',{text:s}))))}
+function title(){const n=G.N.get(DS[cur].start);if(!n)return '그래프';if(cur==='custom'&&n.role!=='entry')return lbl(n)+' 에서 시작하는 호출 그래프';const d=bfs(n.id,'out');const ks=[...d.keys()].map(k=>G.N.get(k));
+ const svc=new Set(ks.filter(k=>k.type==='fn').map(k=>k.svc)).size,er=ks.filter(k=>k.type==='err').length,p=n.ports[0];
+ if(cur!=='pet')return `${p.method} ${p.path} 한 번이 서비스 ${svc}곳을 거쳐 오류코드 ${er}종까지 닿습니다`;
+ const ent=[...G.N.values()].filter(n=>n.role==='entry').length,tb=[...G.N.values()].filter(n=>n.type==='tbl').length;
+ return `엔드포인트 ${ent}개가 저장소를 거쳐 테이블 ${tb}개로 이어집니다`}
+async function load(key){
+ cur=key;for(const k in DS)$('ds-'+k).setAttribute('aria-pressed',String(k===key));
+ if(!cache[key]){$('msg').style.display='grid';$('msg').textContent='그래프 데이터를 불러오는 중…';
+  try{const gs=await Promise.all(DS[key].files.map(f=>(window.KCI_DATA?.[f]?Promise.resolve(window.KCI_DATA[f]):fetch('data/'+f+'.json').then(r=>{if(!r.ok)throw new Error(f+'.json '+r.status);return r.json()}))));cache[key]=build(key,gs)}
+  catch(err){$('msg').textContent='데이터를 불러오지 못했습니다: '+err.message;return}}
+ G=cache[key];lastW=$('wrap').clientWidth;$('note').textContent=DS[key].note+(window.KCI_PROV&&key!=='custom'?' · '+window.KCI_PROV:'');draw();figs();$('ttl').textContent=title();fit();select(DS[key].start,false);if(T.k<.85){T.k=.95;const n=G.N.get(DS[key].start);T.x=16;T.y=$('wrap').clientHeight/2-(n.y+NH/2)*T.k;apply()}
+}
+$('ds-msa').onclick=()=>load('msa');$('ds-custom').onclick=()=>load('custom');
+$('file').addEventListener('change',async ev=>{try{const gs=await Promise.all([...ev.target.files].map(f=>f.text().then(JSON.parse)));if(!gs.length)return;const sv=gs.map(g=>g.service);DS.custom.lanes=[sv[0],...sv.slice(1),'kafka'].filter((v,i,a)=>a.indexOf(v)===i);DS.custom.lanes.splice(Math.min(2,DS.custom.lanes.length-1),0,DS.custom.lanes.pop());cache.custom=build('custom',gs);const ns=[...cache.custom.N.values()];DS.custom.start=(ns.find(n=>n.role==='entry')||ns.find(n=>n.role==='listener')||ns[0])?.id;DS.custom.note=gs.map(g=>`${g.service} · indexer ${g.indexerVersion} · ${g.indexedAt}`).join('  /  ')+' — 이 브라우저에서만 읽었고 어디에도 올리지 않습니다.';$('ds-custom').hidden=false;load('custom')}catch(e){$('msg').style.display='grid';$('msg').textContent='파일을 읽지 못했습니다: '+e.message}});
+$('ds-pet').onclick=()=>load('pet');$('fit').onclick=()=>fit();
+const wrap=$('wrap');let drag=null;
+wrap.addEventListener('pointerdown',ev=>{drag={x:ev.clientX,y:ev.clientY,tx:T.x,ty:T.y,m:0};wrap.setPointerCapture(ev.pointerId)});
+wrap.addEventListener('pointermove',ev=>{if(!drag)return;const dx=ev.clientX-drag.x,dy=ev.clientY-drag.y;drag.m=Math.max(drag.m,Math.abs(dx)+Math.abs(dy));T.x=drag.tx+dx;T.y=drag.ty+dy;apply()});
+wrap.addEventListener('pointerup',ev=>{const d=drag;drag=null;if(d&&d.m<6){const g=document.elementsFromPoint(ev.clientX,ev.clientY).map(e=>e.closest&&e.closest('.n')).find(Boolean);if(g)select(g.dataset.id,false)}});
+wrap.addEventListener('wheel',ev=>{ev.preventDefault();const r=wrap.getBoundingClientRect(),px=ev.clientX-r.left,py=ev.clientY-r.top;const k=Math.min(3,Math.max(.15,T.k*Math.exp(-ev.deltaY*.0015)));T.x=px-(px-T.x)*k/T.k;T.y=py-(py-T.y)*k/T.k;T.k=k;apply()},{passive:false});
+$('vp').addEventListener('keydown',ev=>{const g=ev.target.closest('.n');if(g&&(ev.key==='Enter'||ev.key===' ')){ev.preventDefault();select(g.dataset.id,false)}});
+const q=$('q'),res=$('res');
+q.addEventListener('input',()=>{const t=q.value.trim().toLowerCase();if(!t||!G){res.style.display='none';return}
+ const hits=[...G.N.values()].filter(n=>(n.id+' '+tops(n).join(' ')+' '+(n.ec?.code||'')+' '+(n.ec?.message||'')).toLowerCase().includes(t)).slice(0,8);
+ res.replaceChildren(...hits.map(n=>h('button',{on:()=>{res.style.display='none';q.value='';select(n.id,true)},text:tops(n).join(' · ')})));res.style.display=hits.length?'block':'none'});
+q.addEventListener('keydown',ev=>{if(ev.key==='Enter'){res.querySelector('button')?.click()}if(ev.key==='Escape')res.style.display='none'});
+const ro=new ResizeObserver(()=>{const w=wrap.clientWidth;if(G&&Math.abs(w-lastW)>40){lastW=w;fit()}});ro.observe(wrap);
+load('msa');
+}
+</script>
+</body>
+</html>

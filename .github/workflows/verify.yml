@@ -70,3 +70,21 @@ jobs:
           jq -r '.throws[] | "- \(.from) → \(.errorCode) (L\(.line))"' out/petclinic.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with: { name: petclinic-graph, path: out/ }
+
+  # 위 두 잡이 GitHub 러너에서 만든 graph.json 을 그대로 박아 넣은 단일 HTML 뷰어
+  viewer:
+    needs: [golden, petclinic]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: fixtures-graph-kotlin-2.2.0, path: fx }
+      - uses: actions/download-artifact@v4
+        with: { name: petclinic-graph, path: pc }
+      - name: graph-viewer.html 생성
+        run: |
+          python3 viewer/embed.py graph-viewer.html \
+            "GitHub Actions run ${{ github.run_id }} · commit ${GITHUB_SHA::7} 에서 생성" \
+            order=fx/order.json payment=fx/payment.json point=fx/point.json petclinic=pc/petclinic.json
+      - uses: actions/upload-artifact@v4
+        with: { name: graph-viewer, path: graph-viewer.html }
