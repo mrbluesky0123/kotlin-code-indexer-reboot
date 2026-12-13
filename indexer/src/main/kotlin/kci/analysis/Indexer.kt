@@ -81,14 +81,14 @@ class Indexer(
             functions = functionsOut(),
             calls = (calls + eventEdges).distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 }, { it.to })),
             overrides = overrides.distinct().sortedBy { it.iface + it.impl },
-            errorCodes = errorCodes,
+            errorCodes = errorCodes.sortedBy { it.id },
             throws = throws.distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 })),
             throwsException = throwsEx.distinct().sortedBy { it.from },
-            exceptionHandlers = handlers,
-            repositories = repos,
-            entityAccess = access,
+            exceptionHandlers = handlers.sortedBy { it.fn },
+            repositories = repos.sortedBy { it.id },
+            entityAccess = access.distinct().sortedWith(compareBy({ it.from }, { it.repository }, { it.method })),
             ports = ports.distinct().sortedWith(compareBy({ it.kind }, { it.dir }, { it.fn })),
-            unresolved = unresolved.distinct(),
+            unresolved = unresolved.distinct().sortedBy { it.toString() },
         )
     }
 
