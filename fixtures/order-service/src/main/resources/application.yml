@@ -4,3 +4,8 @@ spring:
 app:
   topic:
     order-canceled: order.canceled
+clients:
+  point:
+    url: http://point-service:8080
+  gateway:
+    url: http://api-gateway

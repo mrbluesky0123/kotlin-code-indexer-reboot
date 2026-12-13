@@ -110,6 +110,7 @@ data class PortOut(
     val rawPath: String? = null,
     val targetService: String? = null,
     val targetUrl: String? = null,
+    val client: String? = null,       // FEIGN | WEBCLIENT
     // KAFKA
     val topic: TopicOut? = null,
     val messageType: MessageTypeOut? = null,

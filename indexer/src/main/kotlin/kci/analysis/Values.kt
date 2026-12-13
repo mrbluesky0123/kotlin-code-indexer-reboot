@@ -6,6 +6,7 @@ import org.objectweb.asm.Type
 import org.objectweb.asm.tree.AbstractInsnNode
 import org.objectweb.asm.tree.FieldInsnNode
 import org.objectweb.asm.tree.InsnNode
+import org.objectweb.asm.tree.InvokeDynamicInsnNode
 import org.objectweb.asm.tree.LdcInsnNode
 import org.objectweb.asm.tree.MethodInsnNode
 import org.objectweb.asm.tree.MethodNode
@@ -26,6 +27,17 @@ sealed interface V {
     data class Ret(val owner: String, val name: String, val desc: String) : V  // 다른 함수의 반환값
     data class ClassLit(val type: String) : V
     data object Unknown : V
+}
+
+/**
+ * 문자열(URL 경로 등)을 조각으로 복원한 것. "/points/" + userId + "/use" → [Lit("/points/"), Var, Lit("/use")]
+ * Param 은 래퍼 함수 요약용(호출자 쪽에서 채움), Field 는 @Value 설정값일 수 있어 Indexer 가 해석한다.
+ */
+sealed interface Part {
+    data class Lit(val s: String) : Part
+    data class P(val index: Int) : Part
+    data class Field(val owner: String, val name: String) : Part
+    data object Var : Part
 }
 
 /** 메서드 하나에 대한 데이터 흐름 분석 결과. */
@@ -70,6 +82,82 @@ class MethodFlow(val owner: String, val method: MethodNode, private val repo: Cl
             }
         }
         return null
+    }
+
+    /** 호출 명령어 직전 스택에서 인자 i (리시버 제외) 의 SourceValue. */
+    fun argValue(insn: AbstractInsnNode, i: Int, n: Int): SourceValue? {
+        val f = frame(insn) ?: return null
+        return f.getStack(f.stackSize - n + i)
+    }
+
+    /** 인스턴스 호출의 리시버 SourceValue. */
+    fun receiverValue(insn: MethodInsnNode): SourceValue? {
+        val f = frame(insn) ?: return null
+        val n = Type.getArgumentTypes(insn.desc).size
+        return f.getStack(f.stackSize - n - 1).takeIf { f.stackSize - n - 1 >= 0 }
+    }
+
+    /**
+     * 값을 "만든" 명령어. 로컬 저장/로드, DUP, CHECKCAST 를 걷어낸다.
+     * 파라미터에서 온 값이면 그 파라미터를 읽는 VarInsnNode(로컬이 비어 있음)를 돌려준다 → [paramIndexOf] 로 확인.
+     */
+    fun origin(sv: SourceValue?, depth: Int = 0): AbstractInsnNode? {
+        val insn = sv?.insns?.firstOrNull() ?: return null
+        if (depth > 12) return null
+        return when {
+            insn is VarInsnNode && insn.opcode in Opcodes.ISTORE..Opcodes.ASTORE -> origin(frame(insn)?.let { it.getStack(it.stackSize - 1) }, depth + 1)
+            insn is VarInsnNode -> {
+                val local = frame(insn)?.getLocal(insn.`var`)
+                if (local == null || local.insns.isEmpty()) insn else origin(local, depth + 1)
+            }
+            insn is InsnNode && insn.opcode in Opcodes.DUP..Opcodes.DUP_X2 -> origin(frame(insn)?.let { it.getStack(it.stackSize - 1) }, depth + 1)
+            insn is TypeInsnNode && insn.opcode == Opcodes.CHECKCAST -> origin(frame(insn)?.let { it.getStack(it.stackSize - 1) }, depth + 1)
+            else -> insn
+        }
+    }
+
+    fun paramIndexOf(insn: AbstractInsnNode?): Int? = (insn as? VarInsnNode)?.let { v ->
+        if (v.opcode in Opcodes.ILOAD..Opcodes.ALOAD && frame(v)?.getLocal(v.`var`)?.insns.isNullOrEmpty()) slotToParam[v.`var`] else null
+    }
+
+    /** 문자열 값을 조각으로 복원. 상수, 문자열 템플릿(invokedynamic concat / StringBuilder), 파라미터, 필드. */
+    fun template(sv: SourceValue?, depth: Int = 0): List<Part> {
+        if (depth > 16) return listOf(Part.Var)
+        val o = origin(sv, depth) ?: return listOf(Part.Var)
+        paramIndexOf(o)?.let { return listOf(Part.P(it)) }
+        return when (o) {
+            is LdcInsnNode -> if (o.cst is String) listOf(Part.Lit(o.cst as String)) else listOf(Part.Var)
+            is FieldInsnNode -> when {
+                o.opcode == Opcodes.GETSTATIC -> staticConst(o.owner, o.name)?.let { listOf(Part.Lit(it.toString())) } ?: listOf(Part.Field(o.owner, o.name))
+                o.opcode == Opcodes.GETFIELD -> listOf(Part.Field(o.owner, o.name))
+                else -> listOf(Part.Var)
+            }
+            is InvokeDynamicInsnNode -> if (o.name == "makeConcatWithConstants") {
+                val recipe = o.bsmArgs.firstOrNull() as? String ?: return listOf(Part.Var)
+                val n = Type.getArgumentTypes(o.desc).size
+                var argI = 0; var constI = 1
+                val out = mutableListOf<Part>()
+                for (ch in recipe) when (ch) {
+                    '\u0001' -> { out += template(argValue(o, argI, n), depth + 1); argI++ }
+                    '\u0002' -> { out += Part.Lit(o.bsmArgs.getOrNull(constI)?.toString() ?: ""); constI++ }
+                    else -> out += Part.Lit(ch.toString())
+                }
+                out
+            } else listOf(Part.Var)
+            is MethodInsnNode -> when {
+                o.owner == "java/lang/StringBuilder" && o.name == "toString" -> template(receiverValue(o), depth + 1)
+                o.owner == "java/lang/StringBuilder" && o.name == "append" && Type.getArgumentTypes(o.desc).size == 1 ->
+                    template(receiverValue(o), depth + 1) + template(argValue(o, 0, 1), depth + 1)
+                else -> listOf(Part.Var)
+            }
+            is TypeInsnNode -> if (o.opcode == Opcodes.NEW && o.desc == "java/lang/StringBuilder") {
+                // new StringBuilder(초기값) 이면 그 값, 아니면 빈 문자열
+                var p = o.next
+                while (p != null && !(p is MethodInsnNode && p.owner == "java/lang/StringBuilder" && p.name == "<init>")) p = p.next
+                if (p is MethodInsnNode && p.desc == "(Ljava/lang/String;)V") template(argValue(p, 0, 1), depth + 1) else emptyList()
+            } else listOf(Part.Var)
+            else -> listOf(Part.Var)
+        }
     }
 
     fun resolve(sv: SourceValue, depth: Int = 0, seen: MutableSet<AbstractInsnNode> = HashSet()): Set<V> {
@@ -132,7 +220,7 @@ class MethodFlow(val owner: String, val method: MethodNode, private val repo: Cl
     }
 
     /** static final 상수 (ConstantValue 속성 또는 <clinit> 에서 ldc 로 초기화된 필드). */
-    private fun staticConst(owner: String, name: String): Any? {
+    fun staticConst(owner: String, name: String): Any? {
         val c = repo.classes[owner] ?: return null
         c.node.fields.firstOrNull { it.name == name }?.value?.let { return it }
         val clinit = c.node.methods.firstOrNull { it.name == "<clinit>" } ?: return null

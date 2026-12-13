@@ -21,7 +21,7 @@ class CallSite(
     val inMethod: MethodNode,
     val insn: MethodInsnNode,
     val line: Int?,
-    private val flow: MethodFlow,
+    val flow: MethodFlow,
 ) {
     val owner: String get() = insn.owner
     val name: String get() = insn.name
@@ -64,6 +64,7 @@ class Indexer(
         val (throws, throwsEx) = buildThrows()
         val ports = mutableListOf<PortOut>()
         ports += httpPorts()
+        ports += webClientPorts()
         ports += kafkaOutPorts()
         ports += kafkaInPorts()
         val eventEdges = springEventEdges()
@@ -269,7 +270,7 @@ class Indexer(
                             register(fn)
                             out += PortOut("OUT", "HTTP", fn.id, method = httpMethod, path = normalizePath(feignPath, classPrefix, p),
                                 rawPath = listOfNotNull(feignPath, classPrefix, p).joinToString("/") { it.trim('/') }.let { "/$it" },
-                                targetService = feignNameResolved ?: feignName, targetUrl = feignUrl,
+                                targetService = feignNameResolved ?: feignName, targetUrl = feignUrl, client = "FEIGN",
                                 confidence = if (feignNameResolved != null) "EXACT" else "UNRESOLVED")
                         }
                     }
@@ -277,6 +278,211 @@ class Indexer(
             }
         }
         return out
+    }
+
+    // ------------------------------------------------------------------ 5b. WebClient (HTTP OUT)
+    //
+    // 호출 지점: webClient.get().uri("/x/{id}", id)  /  .method(HttpMethod.POST).uri(path)  /  .uri { it.path("/x").build() }
+    // 대상 주소: 그 webClient 필드가 주입된 @Bean 의 baseUrl(...) (@Value 설정) 또는 같은 자리의 WebClient.create(url)
+    // 래퍼:      경로/메서드가 파라미터면 호출자 쪽 인자로 채운다 (Kafka 래퍼와 같은 방식)
+
+    private data class HttpUse(val from: FnKey, val method: List<Part>, val base: List<Part>?, val path: List<Part>, val line: Int?, val via: FnKey?)
+
+    private val webClientBeans: Map<String, List<Part>?> by lazy { findWebClientBeans() }
+
+    /**
+     * 래퍼 판정: 경로를 스스로 모르는(경로 전체가 파라미터에서 오거나 메서드가 파라미터인) 함수만 래퍼다.
+     * "/points/$userId/use" 처럼 리터럴 경로가 있으면 그 안의 파라미터는 그냥 값({*}) 이다.
+     */
+    private fun settle(u: HttpUse): HttpUse {
+        val hasLit = u.path.any { it is Part.Lit && it.s.trim('/').isNotEmpty() }
+        if (!hasLit || u.method.any { it is Part.P }) return u
+        return u.copy(path = u.path.map { if (it is Part.P) Part.Var else it })
+    }
+
+    private fun isLambdaBody(c: LoadedClass, m: MethodNode) = m.name.contains("\$lambda") || norm.isAnonymous(c)
+
+    private fun webClientPorts(): List<PortOut> {
+        val wc = SpringTypes.WEB_CLIENT
+        val uses = mutableListOf<HttpUse>()
+        for (cs in callSites) {
+            if (cs.name != "uri" || !cs.owner.startsWith("$wc\$")) continue
+            val flow = cs.flow
+            val argTypes = Type.getArgumentTypes(cs.desc)
+            val n = argTypes.size
+            val path = when (argTypes.firstOrNull()?.internalName) {
+                "java/lang/String" -> flow.template(flow.argValue(cs.insn, 0, n))
+                "java/net/URI" -> (flow.origin(flow.argValue(cs.insn, 0, n)) as? MethodInsnNode)
+                    ?.takeIf { it.owner == "java/net/URI" && it.name == "create" }?.let { flow.template(flow.argValue(it, 0, 1)) } ?: listOf(Part.Var)
+                "java/util/function/Function" -> lambdaPath(flow.origin(flow.argValue(cs.insn, 0, n)))
+                else -> listOf(Part.Var)
+            }
+            val spec = flow.origin(flow.receiverValue(cs.insn)) as? MethodInsnNode
+            val method: List<Part>
+            val client: org.objectweb.asm.tree.analysis.SourceValue?
+            when {
+                spec == null || spec.owner != wc -> { method = listOf(Part.Var); client = null }
+                spec.name == "method" -> {
+                    val a = flow.origin(flow.argValue(spec, 0, 1))
+                    method = listOf(flow.paramIndexOf(a)?.let { Part.P(it) }
+                        ?: (a as? FieldInsnNode)?.let { Part.Field(it.owner, it.name) } ?: Part.Var)
+                    client = flow.receiverValue(spec)
+                }
+                else -> { method = listOf(Part.Lit(spec.name.uppercase())); client = flow.receiverValue(spec) }
+            }
+            val base = client?.let { baseUrlOf(cs.inClass, cs.inMethod, flow, it, 0) }
+            val inLambda = isLambdaBody(cs.inClass, cs.inMethod)
+            fun fix(ps: List<Part>) = ps.map { p -> if (p !is Part.P) p else if (inLambda) Part.Var else Part.P(cs.normalizeParam(V.Param(p.index, Type.VOID_TYPE)).index) }
+            uses += settle(HttpUse(cs.from, fix(method), base, fix(path), cs.line, null))
+        }
+
+        // 래퍼 전파
+        val final = mutableListOf<HttpUse>()
+        var pending = uses.toList()
+        repeat(6) {
+            val summaries = pending.filter { u -> (u.method + u.path).any { it is Part.P } }
+            final += pending.filter { it !in summaries }
+            if (summaries.isEmpty()) return@repeat
+            val byFn = summaries.groupBy { it.from }
+            val consumed = HashSet<HttpUse>()
+            val next = mutableListOf<HttpUse>()
+            for (cs in callSites) {
+                val callee = norm.realOf(cs.owner, cs.name, cs.desc) ?: continue
+                val sums = byFn[callee] ?: continue
+                val n = Type.getArgumentTypes(cs.desc).size
+                val shift = if (cs.name.endsWith("\$default") && cs.insn.opcode == Opcodes.INVOKESTATIC) 1 else 0
+                val inLambda = isLambdaBody(cs.inClass, cs.inMethod)
+                fun argParts(i: Int): List<Part> = cs.flow.template(cs.flow.argValue(cs.insn, i + shift, n)).map { p ->
+                    if (p !is Part.P) p else if (inLambda) Part.Var else Part.P(cs.normalizeParam(V.Param(p.index, Type.VOID_TYPE)).index)
+                }
+                for (s in sums) {
+                    consumed += s
+                    fun subst(ps: List<Part>) = ps.flatMap { if (it is Part.P) argParts(it.index) else listOf(it) }
+                    next += settle(HttpUse(cs.from, subst(s.method), s.base, subst(s.path), cs.line, s.via ?: callee))
+                }
+            }
+            final += summaries.filter { it !in consumed }
+            pending = next
+        }
+        final += pending
+        return final.map { httpUsePort(it) }
+    }
+
+    /** uri { it.path("/x").queryParam(..).build() } 람다 본문에서 path(...) 들을 이어 붙인다. */
+    private fun lambdaPath(o: org.objectweb.asm.tree.AbstractInsnNode?): List<Part> {
+        val target: Pair<LoadedClass, MethodNode>? = when (o) {
+            is org.objectweb.asm.tree.InvokeDynamicInsnNode -> (o.bsmArgs.getOrNull(1) as? org.objectweb.asm.Handle)?.let { h ->
+                repo.classes[h.owner]?.let { c -> c.node.methods.firstOrNull { it.name == h.name && it.desc == h.desc }?.let { c to it } }
+            }
+            is org.objectweb.asm.tree.TypeInsnNode -> repo.classes[o.desc]?.let { c -> c.node.methods.firstOrNull { it.name == "apply" && it.access and Opcodes.ACC_BRIDGE == 0 }?.let { c to it } }
+            is FieldInsnNode -> repo.classes[o.owner]?.let { c -> c.node.methods.firstOrNull { it.name == "apply" && it.access and Opcodes.ACC_BRIDGE == 0 }?.let { c to it } }
+            else -> null
+        }
+        val (c, m) = target ?: return listOf(Part.Var)
+        val flow = MethodFlow(c.name, m, repo)
+        val parts = mutableListOf<Part>()
+        for (insn in m.instructions) if (insn is MethodInsnNode && insn.name == "path" && insn.owner == "org/springframework/web/util/UriBuilder")
+            parts += flow.template(flow.argValue(insn, 0, 1)).map { if (it is Part.P) Part.Var else it }
+        return parts.ifEmpty { listOf(Part.Var) }
+    }
+
+    /** WebClient 값이 어디서 왔는지 따라가 baseUrl 을 찾는다. 못 찾으면 null. */
+    private fun baseUrlOf(c: LoadedClass, m: MethodNode, flow: MethodFlow, sv: org.objectweb.asm.tree.analysis.SourceValue?, depth: Int): List<Part>? {
+        if (depth > 4) return null
+        val wc = SpringTypes.WEB_CLIENT
+        val o = flow.origin(sv) ?: return null
+        return when {
+            o is FieldInsnNode && o.opcode == Opcodes.GETFIELD -> baseUrlOfField(o.owner, o.name, depth + 1)
+            o is MethodInsnNode && o.owner == "$wc\$Builder" -> {
+                var cur: MethodInsnNode? = o
+                while (cur != null && cur.owner == "$wc\$Builder") {
+                    if (cur.name == "baseUrl") return resolveBase(flow.template(flow.argValue(cur, 0, 1)), m)
+                    if (cur.opcode == Opcodes.INVOKESTATIC) return null
+                    val r = flow.origin(flow.receiverValue(cur))
+                    cur = r as? MethodInsnNode
+                    if (cur != null && cur.owner == wc && cur.name == "mutate") return baseUrlOf(c, m, flow, flow.receiverValue(cur), depth + 1)
+                }
+                null
+            }
+            o is MethodInsnNode && o.owner == wc && o.name == "create" && Type.getArgumentTypes(o.desc).size == 1 ->
+                resolveBase(flow.template(flow.argValue(o, 0, 1)), m)
+            // 코틀린 프로퍼티 getter 를 거친 경우 (getWebClient() → 필드)
+            o is MethodInsnNode && o.name.startsWith("get") && Type.getArgumentTypes(o.desc).isEmpty() -> repo.classes[o.owner]?.method(o.name, o.desc)
+                ?.instructions?.toArray()?.filterIsInstance<FieldInsnNode>()?.singleOrNull { it.opcode == Opcodes.GETFIELD }
+                ?.let { baseUrlOfField(it.owner, it.name, depth + 1) }
+            else -> null
+        }
+    }
+
+    /** 필드에 들어간 WebClient: 생성자에서 대입된 값 → 생성자 파라미터면 주입된 @Bean (Qualifier / 파라미터 이름 / 유일한 빈). */
+    private fun baseUrlOfField(owner: String, field: String, depth: Int): List<Part>? {
+        val c = repo.classes[owner] ?: return null
+        val f = c.node.fields.firstOrNull { it.name == field }
+        val fieldQualifier = f?.let { ((it.visibleAnnotations ?: emptyList()) + (it.invisibleAnnotations ?: emptyList())).map { a -> Ann.of(a) } }
+            ?.find(SpringTypes.QUALIFIER)?.string("value")
+        for (ctor in c.node.methods.filter { it.name == "<init>" }) {
+            val flow = MethodFlow(owner, ctor, repo)
+            for (insn in ctor.instructions) {
+                if (insn !is FieldInsnNode || insn.opcode != Opcodes.PUTFIELD || insn.owner != owner || insn.name != field) continue
+                val sv = flow.frame(insn)?.let { it.getStack(it.stackSize - 1) } ?: continue
+                val pi = flow.paramIndexOf(flow.origin(sv))
+                if (pi == null) return baseUrlOf(c, ctor, flow, sv, depth)
+                val qualifier = ctor.paramAnns(pi).find(SpringTypes.QUALIFIER)?.string("value") ?: fieldQualifier
+                val slot = 1 + Type.getArgumentTypes(ctor.desc).take(pi).sumOf { it.size }
+                val pname = ctor.localVariables?.firstOrNull { it.index == slot }?.name
+                val beans = webClientBeans
+                return listOfNotNull(qualifier, pname, field).firstNotNullOfOrNull { k -> beans[k] } ?: beans.values.singleOrNull()
+            }
+        }
+        return fieldQualifier?.let { webClientBeans[it] } ?: webClientBeans[field]
+    }
+
+    private fun findWebClientBeans(): Map<String, List<Part>?> {
+        val out = LinkedHashMap<String, List<Part>?>()
+        for (c in repo.classes.values) for (m in c.node.methods) {
+            val bean = m.anns().find(SpringTypes.BEAN) ?: continue
+            if (Type.getReturnType(m.desc).internalName != SpringTypes.WEB_CLIENT) continue
+            val flow = MethodFlow(c.name, m, repo)
+            val ret = m.instructions.toArray().firstOrNull { it.opcode == Opcodes.ARETURN } ?: continue
+            val base = baseUrlOf(c, m, flow, flow.frame(ret)?.let { it.getStack(it.stackSize - 1) }, 1)
+            for (name in bean.strings("value", "name").ifEmpty { listOf(m.name) }) out[name] = base
+        }
+        return out
+    }
+
+    /** baseUrl 조각의 @Value 필드/파라미터를 설정값으로 바꾼다. */
+    private fun resolveBase(parts: List<Part>, m: MethodNode): List<Part> = parts.map { p ->
+        when (p) {
+            is Part.P -> m.paramAnns(p.index).find(SpringTypes.VALUE)?.string("value")?.let { config.resolve(it) }?.let { Part.Lit(it) } ?: Part.Var
+            is Part.Field -> valueAnnotation(p.owner, p.name)?.let { config.resolve(it) }?.let { Part.Lit(it) } ?: Part.Var
+            else -> p
+        }
+    }
+
+    private fun httpUsePort(u: HttpUse): PortOut {
+        fun render(ps: List<Part>) = ps.joinToString("") { p ->
+            when (p) {
+                is Part.Lit -> p.s
+                is Part.Field -> valueAnnotation(p.owner, p.name)?.let { config.resolve(it) } ?: "{*}"
+                else -> "{*}"
+            }
+        }
+        val method = when (val p = u.method.singleOrNull()) {
+            is Part.Lit -> p.s
+            is Part.Field -> p.name.takeIf { p.owner == "org/springframework/http/HttpMethod" }
+            else -> null
+        }
+        val pathStr = render(u.path)
+        val full = (if (pathStr.contains("://")) pathStr else render(u.base.orEmpty()) + pathStr).substringBefore('?')
+        val m = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://([^/:?#]+)(?::\\d+)?(.*)$").find(full)
+        val host = m?.groupValues?.get(1)?.takeIf { it != "{*}" && it != "localhost" && !it.matches(Regex("[0-9.]+")) }
+        val rest = m?.groupValues?.get(2) ?: full
+        val known = u.path.any { it is Part.Lit && it.s.trim('/').isNotEmpty() }
+        if (!known) unresolved += UnresolvedOut(u.from.id, "HTTP_PATH", rest, "WebClient 호출 경로를 해석하지 못함")
+        return PortOut("OUT", "HTTP", u.from.id, method = method ?: "ANY", path = normalizePath(rest), rawPath = rest.ifEmpty { "/" },
+            targetService = host, targetUrl = m?.let { full.removeSuffix(it.groupValues[2]) }, client = "WEBCLIENT",
+            viaFunction = u.via?.id, line = u.line,
+            confidence = when { !known -> "UNRESOLVED"; method == null || host == null || u.path.any { it is Part.P } -> "PARTIAL"; else -> "EXACT" })
     }
 
     private fun resolveOrRaw(s: String) = config.resolve(s) ?: s

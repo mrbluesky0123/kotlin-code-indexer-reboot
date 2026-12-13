@@ -79,6 +79,8 @@ object SpringTypes {
     const val PAYLOAD = "org/springframework/messaging/handler/annotation/Payload"
     const val VALUE = "org/springframework/beans/factory/annotation/Value"
     const val QUALIFIER = "org/springframework/beans/factory/annotation/Qualifier"
+    const val BEAN = "org/springframework/context/annotation/Bean"
+    const val WEB_CLIENT = "org/springframework/web/reactive/function/client/WebClient"
     const val PRIMARY = "org/springframework/context/annotation/Primary"
     const val ASYNC = "org/springframework/scheduling/annotation/Async"
     const val EVENT_LISTENER = "org/springframework/context/event/EventListener"

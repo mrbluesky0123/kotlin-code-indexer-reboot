@@ -140,7 +140,10 @@ function build(key,graphs){
  }
  const fns=[...N.values()].filter(n=>n.type==='fn'),port=(d,k)=>fns.flatMap(n=>n.ports.filter(p=>p.dir===d&&p.kind===k).map(p=>({n,p})));
  const links=[],broken=[];
- for(const {n,p} of port('OUT','HTTP')){const m=port('IN','HTTP').find(i=>i.n.svc===p.targetService&&i.p.method===p.method&&i.p.path===p.path);if(m){addE(n.id,m.n.id,'http',p.method+' '+p.path);links.push('http')}else broken.push(p)}
+ for(const {n,p} of port('OUT','HTTP')){const IN=port('IN','HTTP'),same=i=>i.p.method===p.method||p.method==='ANY'||i.p.method==='ANY';
+  let m=IN.find(i=>i.n.svc===p.targetService&&same(i)&&i.p.path===p.path),rule='EXACT';
+  if(!m){const c=IN.filter(i=>i.n.svc!==n.svc&&same(i)&&p.path.endsWith(i.p.path)&&i.p.path.length>1).sort((a,b)=>b.p.path.length-a.p.path.length);if(c.length){m=c[0];rule='SUFFIX via '+(p.targetService||'?')}}
+  if(m){addE(n.id,m.n.id,'http',p.method+' '+p.path+(rule==='EXACT'?'':' · '+rule),{rule});links.push('http')}else broken.push(p)}
  const outs=port('OUT','KAFKA'),ins=port('IN','KAFKA');
  for(const v of new Set([...outs,...ins].map(x=>x.p.topic?.value).filter(Boolean))){
   const id='topic:'+v;N.set(id,{id,type:'topic',svc:'kafka',name:v});
@@ -172,7 +175,7 @@ function layout(N,lanes){
  N.lanes=lanes.map(l=>({l,y:top[l],h:hgt[l]}));N.W=80+(maxR+1)*CW;N.H=y;
 }
 const tops=n=>{if(n.type==='topic')return['Kafka topic',n.name];if(n.type==='err')return[n.ec?.code||sn(n.code.split('#')[0]),n.code.split('#')[1]];if(n.type==='tbl')return['테이블',n.name];
- const p=n.ports[0];const l1=n.role==='entry'?p.method+' '+p.path:n.role==='listener'?'@KafkaListener':n.role==='client'?'Feign → '+p.targetService:sn(n.cls);
+ let p=n.ports[0];const l1=n.role==='entry'?p.method+' '+p.path:n.role==='listener'?'@KafkaListener':n.role==='client'?(p=n.ports.find(q=>q.dir==='OUT'&&q.kind==='HTTP'),(p.client==='WEBCLIENT'?'WebClient → ':'Feign → ')+(p.targetService||'?')):sn(n.cls);
  return[l1,(n.role==='entry'||n.role==='listener'||n.role==='client'?sn(n.cls)+'.':'')+n.name+'()']};
 function draw(){
  const {N,E}=G;let s='';
@@ -212,12 +215,12 @@ function errCard(en,hops){
  return c}
 function panel(n,down,up){
  const A=$('side');A.replaceChildren();A.scrollTop=0;
- const kind=n.type==='fn'?{entry:'HTTP 진입점',listener:'Kafka 리스너',client:'Feign 클라이언트',inherit:'상속 메서드 (선언 없음)',fn:'함수'}[n.role]:{err:'오류코드',topic:'Kafka 토픽',tbl:'DB 테이블'}[n.type];
+ const kind=n.type==='fn'?{entry:'HTTP 진입점',listener:'Kafka 리스너',client:'HTTP 클라이언트',inherit:'상속 메서드 (선언 없음)',fn:'함수'}[n.role]:{err:'오류코드',topic:'Kafka 토픽',tbl:'DB 테이블'}[n.type];
  A.append(h('div',{class:'kick',text:(n.svc==='kafka'?'Kafka':n.svc)+' · '+kind}),h('h2',{text:n.type==='fn'?sn(n.cls)+'.'+n.name+'()':tops(n).join(' · ')}));
  if(n.type==='fn'){
   if(n.f?.file)A.append(h('div',{class:'file',text:n.f.file+(n.f.lines?':'+n.f.lines[0]+'–'+n.f.lines[1]:'')}));
   if(n.f?.inheritedFrom)A.append(h('div',{class:'file',text:'구현: '+n.f.inheritedFrom}));
-  const tags=h('div');for(const p of n.ports)tags.append(h('span',{class:'tag '+p.kind.toLowerCase(),text:p.kind==='HTTP'?`${p.dir} ${p.method} ${p.path}${p.targetService?' → '+p.targetService:''}`:`${p.dir} ${p.topic?.value} · ${p.messageType?.simpleName||'타입 미상'}${p.group?' · '+p.group:''}${p.viaFunction?' · '+sn(p.viaFunction.split('#')[0])+' 경유':''}`}));if(n.ports.length)A.append(tags);
+  const tags=h('div');for(const p of n.ports)tags.append(h('span',{class:'tag '+p.kind.toLowerCase(),text:p.kind==='HTTP'?`${p.dir} ${p.method} ${p.path}${p.targetService?' → '+p.targetService:''}${p.client?' · '+p.client:''}${p.viaFunction?' · '+sn(p.viaFunction.split('#')[0])+'.'+p.viaFunction.split('#')[1].split('(')[0]+' 경유':''}`:`${p.dir} ${p.topic?.value} · ${p.messageType?.simpleName||'타입 미상'}${p.group?' · '+p.group:''}${p.viaFunction?' · '+sn(p.viaFunction.split('#')[0])+' 경유':''}`}));if(n.ports.length)A.append(tags);
   if(n.f?.kdoc)A.append(h('div',{class:'kdoc',text:n.f.kdoc}));
  }
  if(n.type==='err'){const ec=n.ec;if(ec?.message)A.append(h('div',{class:'kdoc',text:ec.message}));A.append(h('div',{class:'file',text:n.code.replace('#','.')}))}

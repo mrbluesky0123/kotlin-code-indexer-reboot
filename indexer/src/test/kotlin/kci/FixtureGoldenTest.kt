@@ -151,7 +151,7 @@ class FixtureGoldenTest {
     inner class CrossServicePorts {
         @Test
         fun `HTTP - Controller IN 과 Feign OUT 이 같은 키로 맞물린다`() {
-            val feign = graph("order-service").ports.first { it.kind == "HTTP" && it.dir == "OUT" }
+            val feign = graph("order-service").ports.first { it.kind == "HTTP" && it.dir == "OUT" && it.client == "FEIGN" }
             assertEquals("payment-service", feign.targetService)
             assertEquals("POST", feign.method)
             assertEquals("/api/v1/payments/{*}", feign.path)
@@ -164,6 +164,33 @@ class FixtureGoldenTest {
 
             val orders = graph("order-service").ports.filter { it.kind == "HTTP" && it.dir == "IN" }.map { "${it.method} ${it.path}" }.toSet()
             assertEquals(setOf("POST /api/v1/orders", "POST /api/v1/orders/{*}/cancel"), orders)
+        }
+
+        @Test
+        fun `HTTP - WebClient 호출을 baseUrl 빈과 경로로 복원해 대상 서비스 Controller 와 맞물린다`() {
+            val wc = graph("order-service").ports.filter { it.client == "WEBCLIENT" }.associateBy { it.fn.substringAfterLast('.') }
+            val pointIn = graph("point-service").ports.filter { it.kind == "HTTP" && it.dir == "IN" }.map { "${it.method} ${it.path}" }.toSet()
+
+            fun check(fn: String, expected: String) {
+                val p = wc[fn] ?: fail("$fn 의 WebClient 포트 없음: ${wc.keys}")
+                assertEquals(expected, "${p.method} ${p.path}", fn)
+                assertEquals("point-service", p.targetService, "@Bean baseUrl(@Value clients.point.url) 의 호스트")
+                assertEquals("EXACT", p.confidence, fn)
+                assertTrue(expected in pointIn, "point-service 에 $expected 엔드포인트가 있어야 함: $pointIn")
+            }
+            check("PointClient#balance(long)", "GET /api/v1/points/{*}")                 // uri("/x/{userId}", userId)
+            check("PointClient#use(long,long)", "POST /api/v1/points/{*}/use")           // "$userId" 문자열 템플릿
+            check("PointClient#ranking()", "GET /api/v1/points/ranking")                 // uri { it.path(...) }
+            check("PointClient#history(long)", "GET /api/v1/points/{*}/history")         // 래퍼 call(method, path) 경유
+            assertEquals("$P.client.PointClient#call(org.springframework.http.HttpMethod,java.lang.String,java.lang.Class)", wc.getValue("PointClient#history(long)").viaFunction)
+            assertTrue(wc.keys.none { it.startsWith("PointClient#call(") }, "래퍼 자체는 포트가 아니라 요약으로만 쓰인다")
+            assertEquals("http://point-service:8080", wc.getValue("PointClient#balance(long)").targetUrl)
+
+            // 게이트웨이 경유: 서비스 이름 대신 게이트웨이 호스트 + prefix 가 붙은 경로 → 서버 Linker 가 suffix 로 매칭
+            val gw = wc["GatewayPointClient#balanceViaGateway(long)"] ?: fail("게이트웨이 포트 없음: ${wc.keys}")
+            assertEquals("api-gateway", gw.targetService)
+            assertEquals("GET /point-api/api/v1/points/{*}", "${gw.method} ${gw.path}")
+            assertTrue(pointIn.any { "${gw.method} ${gw.path}".endsWith(it.substringAfter(' ')) && it.startsWith(gw.method!!) })
         }
 
         @Test

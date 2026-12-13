@@ -33,12 +33,13 @@ index-callgraph:
 ```
 
 ```
-java -jar indexer.jar --base-package com.company [--project-root .] [--service 이름] [--out graph.json] [--report index-report.md] [--no-source]
+java -jar indexer.jar --base-package com.company [--project-root .] [--service 이름] [--out graph.json] [--report index-report.md] [--no-source] [--extra-source ../common/src/main/kotlin]
 ```
 
 - `--project-root` 아래의 **모든 서브모듈** `build/classes/kotlin/main` 을 찾는다.
 - 서비스 이름은 `spring.application.name` 에서 읽는다 (Feign `name` 과 맞물리는 키).
 - `build/libs` 의 bootJar 에서 `BOOT-INF/lib` 의 **사내 공통 jar**(base-package 로 시작하는 클래스를 가진 jar)도 분석한다.
+- 공통 모듈 소스가 서비스 밖에 있으면 `--extra-source` 로 넘기면 그 함수들에도 소스가 붙는다.
 
 ## 무엇을 뽑나
 
@@ -50,6 +51,7 @@ java -jar indexer.jar --base-package com.company [--project-root .] [--service �
 | 오류코드 내용 (`errorCodes`) | `ORDER_LIMIT_EXCEEDED = O-1001 "주문 한도를 초과했습니다"` |
 | 예외 핸들러 | `@ExceptionHandler` 를 전달형(`e.errorCode` 그대로 응답) / 고정형(핸들러가 코드 지정)으로 분류 |
 | HTTP 포트 | Controller = IN, Feign = OUT (`POST /api/v1/payments/{*}` → `payment-service`) |
+| WebClient 포트 | `.get()/.method(X)` + `.uri("/x/{id}")`·`"/x/$id"`·`uri { it.path(..) }` 를 경로로, 주입된 `@Bean` 의 `baseUrl(@Value)` 호스트를 대상 서비스로. 경로를 파라미터로 받는 공통 래퍼는 호출자 쪽에서 채운다 (`client=WEBCLIENT`, `viaFunction`) |
 | Kafka 포트 | `KafkaTemplate.send` = OUT (래퍼 함수를 거쳐도 실제 호출자로 기록), `@KafkaListener`/`@KafkaHandler` = IN |
 | Spring 이벤트 | `publishEvent(X)` → `@EventListener`/`@TransactionalEventListener(X)` (phase 기록) |
 | 엔티티 접근 | Spring Data 리포지토리 호출을 READ/WRITE 로 |
@@ -61,6 +63,7 @@ java -jar indexer.jar --base-package com.company [--project-root .] [--service �
 
 ```
 HTTP : OUT(targetService, method, path)  ==  IN(service, method, path)       → EXACT
+       targetService 가 서비스가 아니면(게이트웨이 등) OUT.path 가 IN.path 로 끝나는 것 → SUFFIX
 KAFKA: 토픽 일치 + messageType.simpleName 일치                              → TYPE_NAME
        토픽 일치 + messageType.fields 일치                                   → TYPE_SHAPE
        토픽 일치 (그 토픽의 메시지 타입이 하나뿐)                              → TOPIC_ONLY
@@ -77,11 +80,12 @@ KAFKA: 토픽 일치 + messageType.simpleName 일치                            
 ./gradlew :indexer:test -PfixtureKotlinVersion=1.9.25 --rerun-tasks   # 다른 Kotlin 버전으로 검증
 ```
 
-- `fixtures/` : 검증용 샘플 MSA (order → payment Feign, order → point Kafka, 오류코드, 예외 핸들러, 코루틴, Spring 이벤트)
+- `fixtures/` : 검증용 샘플 MSA (order → payment Feign, order → point WebClient(게이트웨이·래퍼 포함)/Kafka, 오류코드, 예외 핸들러, 코루틴, Spring 이벤트)
 - `indexer/src/test/kotlin/kci/FixtureGoldenTest.kt` : "반드시 나와야 하는 엣지" 목록
 
 ## 아직 안 된 것
 
 - 서버 `/ingest` + Linker (기존 서버 코드에 붙일 예정)
-- `@RetryableTopic` 재시도/DLT 토픽, `StreamBridge`, `RestTemplate`/`WebClient` 호출
+- `@RetryableTopic` 재시도/DLT 토픽, `StreamBridge`, `RestTemplate`/`RestClient` 호출
+- 직접 만든 `KafkaProducer`/`KafkaConsumer`, `java.net.http` 래퍼 (msa-kotlinpay 같은 구조)
 - 미해결 토픽/URL 수동 보완 파일(`links-override.yml`)
