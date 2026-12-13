@@ -1,1 +1,1 @@
-dependencies { }
+dependencies { implementation(project(":common-lib")) }

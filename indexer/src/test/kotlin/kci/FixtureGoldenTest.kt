@@ -209,4 +209,31 @@ class FixtureGoldenTest {
             assertTrue(missing.isEmpty(), "소스 없음: $missing")
         }
     }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("사내 공통 jar 와 ProducerRecord")
+    inner class CommonLib {
+        @Test
+        fun `bootJar 안의 사내 공통 jar 를 분석해서 헬퍼 경유 오류코드를 잡는다`() {
+            val g = graph("payment-service")
+            val pay = "com.company.payment.PaymentService#pay(long,long)"
+            val t = g.throws.firstOrNull { it.from == pay && it.errorCode == "com.company.common.CommonErrorCode#EXTERNAL_TIMEOUT" }
+                ?: fail("공통 jar 헬퍼 경유 THROWS 없음: ${g.throws}")
+            assertEquals("helper", t.via)
+            assertEquals("com.company.common.CommonKt#failCommon(com.company.common.CommonErrorCode)", t.viaFunction)
+            assertEquals("X-9001", g.errorCodes.first { it.name == "EXTERNAL_TIMEOUT" }.code)
+            assertEquals("lib:common-lib.jar", g.classes.first { it.id == "com.company.common.CommonErrorCode" }.origin)
+        }
+
+        @Test
+        fun `ProducerRecord 로 발행해도 토픽과 메시지 타입을 생성자 인자에서 찾는다`() {
+            val out = graph("point-service").ports.filter { it.kind == "KAFKA" && it.dir == "OUT" }
+            val p = out.singleOrNull() ?: fail("발행 포트가 하나여야 함: $out")
+            assertEquals("com.company.point.PointService#accrue(long,long)", p.fn)
+            assertEquals("point.accrued", p.topic?.value)
+            assertEquals("PointAccrued", p.messageType?.simpleName)
+            assertEquals("EXACT", p.confidence)
+        }
+    }
 }

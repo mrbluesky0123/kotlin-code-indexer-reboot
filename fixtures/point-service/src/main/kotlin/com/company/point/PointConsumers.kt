@@ -1,6 +1,8 @@
 package com.company.point
 
 import org.apache.kafka.clients.consumer.ConsumerRecord
+import org.apache.kafka.clients.producer.ProducerRecord
+import org.springframework.kafka.core.KafkaTemplate
 import org.springframework.kafka.annotation.KafkaHandler
 import org.springframework.kafka.annotation.KafkaListener
 import org.springframework.stereotype.Component
@@ -10,9 +12,14 @@ import org.springframework.stereotype.Service
 data class OrderCreated(val orderId: Long, val userId: Long, val amount: Long)
 data class OrderCanceled(val orderId: Long, val reason: String)
 
+data class PointAccrued(val userId: Long, val point: Long)
+
 @Service
-class PointService {
-    fun accrue(userId: Long, amount: Long) {}
+class PointService(private val kafkaTemplate: KafkaTemplate<String, Any>) {
+    fun accrue(userId: Long, amount: Long) {
+        // ProducerRecord 로 발행 (토픽은 생성자 인자)
+        kafkaTemplate.send(ProducerRecord("point.accrued", userId.toString(), PointAccrued(userId, amount)))
+    }
     fun revoke(orderId: Long) {}
 }
 

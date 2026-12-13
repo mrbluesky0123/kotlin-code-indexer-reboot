@@ -8,4 +8,4 @@ pluginManagement {
     repositories { gradlePluginPortal(); mavenCentral() }
 }
 rootProject.name = "fixtures"
-include("order-service", "payment-service", "point-service")
+include("common-lib", "order-service", "payment-service", "point-service")

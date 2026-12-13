@@ -10,7 +10,8 @@ plugins {
 subprojects {
     apply(plugin = "org.jetbrains.kotlin.jvm")
     apply(plugin = "org.jetbrains.kotlin.plugin.spring")
-    apply(plugin = "org.springframework.boot")
+    // common-lib 은 사내 공통 라이브러리 역할: 일반 jar 로 서비스 bootJar 의 BOOT-INF/lib 에 들어간다
+    if (name != "common-lib") apply(plugin = "org.springframework.boot")
     apply(plugin = "io.spring.dependency-management")
 
     group = "com.company"
@@ -20,7 +21,7 @@ subprojects {
         imports { mavenBom("org.springframework.cloud:spring-cloud-dependencies:2024.0.0") }
     }
 
-    dependencies {
+    if (name != "common-lib") dependencies {
         "implementation"("org.springframework.boot:spring-boot-starter-web")
         "implementation"("org.springframework.boot:spring-boot-starter-validation")
         "implementation"("org.springframework.kafka:spring-kafka")
