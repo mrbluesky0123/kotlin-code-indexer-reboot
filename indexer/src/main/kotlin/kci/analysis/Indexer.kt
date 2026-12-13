@@ -129,6 +129,7 @@ class Indexer(
     private fun isUserFunction(c: LoadedClass, m: MethodNode): Boolean {
         if (m.name == "<init>" || m.name == "<clinit>") return false
         if (m.access and (Opcodes.ACC_SYNTHETIC or Opcodes.ACC_BRIDGE) != 0) return false
+        if (c.node.access and Opcodes.ACC_ANNOTATION != 0) return false // 어노테이션 속성(value() 등)은 함수가 아님
         if (c.isEnum && m.name in setOf("values", "valueOf", "getEntries")) return false
         if (norm.isNoiseCallee(c.name, m.name, m.desc)) return false
         if (c.name.endsWith("\$DefaultImpls")) return false
@@ -511,6 +512,10 @@ class Indexer(
         // 예외 생성자에 넘겨진 enum 타입 = 오류코드 enum
         for (cs in callSites) if (cs.name == "<init>" && repo.isThrowable(cs.owner))
             Type.getArgumentTypes(cs.desc).filter { it.sort == Type.OBJECT && repo.isEnum(it.internalName) }.forEach { errorEnumTypes += it.internalName }
+        // 이 서비스가 직접 던지지 않아도, 예외 클래스 생성자가 받는 enum 이면 오류코드 enum (공통 jar 의 CustomException(errorType) 등)
+        for (c in repo.classes.values) if (repo.isThrowable(c.name))
+            for (m in c.node.methods) if (m.name == "<init>")
+                Type.getArgumentTypes(m.desc).filter { it.sort == Type.OBJECT && repo.isEnum(it.internalName) }.forEach { errorEnumTypes += it.internalName }
 
         for (c in repo.classes.values) {
             val ca = c.node.anns()
@@ -553,9 +558,17 @@ class Indexer(
                 for (insn in clinit.instructions) {
                     if (insn !is MethodInsnNode || insn.name != "<init>" || insn.owner != c.name) continue
                     val args = flow.args(insn)
-                    val names = ctorParamNames[insn.desc] ?: continue
+                    // 기본값 인자를 쓴 항목은 합성 생성자 (..., int mask, DefaultConstructorMarker) 로 호출된다.
+                    // 이름은 실제 생성자에서 가져오고, mask 비트가 선 인자(기본값 사용)는 값 미상(null)으로 둔다.
+                    val defaultCtor = insn.desc.endsWith("ILkotlin/jvm/internal/DefaultConstructorMarker;)V")
+                    val realDesc = if (!defaultCtor) insn.desc else Type.getArgumentTypes(insn.desc).dropLast(2)
+                        .let { Type.getMethodDescriptor(Type.VOID_TYPE, *it.toTypedArray()) }
+                    val names = ctorParamNames[realDesc] ?: continue
+                    val mask = if (!defaultCtor) 0 else
+                        (args.getOrNull(names.size)?.firstNotNullOfOrNull { (it as? V.Const)?.value as? Int } ?: -1)
                     val values = names.mapIndexed { i, nm ->
-                        nm to args.getOrNull(i)?.firstNotNullOfOrNull { v ->
+                        val src = i - 2 // enum 생성자 앞 두 칸은 $enum$name, $enum$ordinal (mask 는 소스 파라미터 기준)
+                        nm to if (src >= 0 && (mask shr src) and 1 == 1) null else args.getOrNull(i)?.firstNotNullOfOrNull { v ->
                             when (v) { is V.Const -> v.value; is V.EnumConst -> "${v.owner.substringAfterLast('/')}.${v.name}"; else -> null }
                         }
                     }.toMap()

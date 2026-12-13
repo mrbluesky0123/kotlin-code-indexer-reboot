@@ -134,6 +134,8 @@ class Normalizer(private val repo: ClassRepo) {
     fun isNoiseCallee(owner: String, name: String, desc: String): Boolean {
         if (name.matches(Regex("component\\d+")) || name == "copy" || name == "copy\$default") return true
         if (name in setOf("equals", "hashCode", "toString")) return true
+        // when(enum) 은 $WhenMappings + ordinal() 로 컴파일된다: 분기 구현 세부라 호출로 보지 않는다
+        if ((name == "ordinal" && desc == "()I") || owner.endsWith("\$WhenMappings")) return true
         // 부모 클래스에 선언된 프로퍼티 getter 도 있으니 (예: Pet#getName 은 NamedEntity 에 선언) 상속 계층을 따라 찾는다
         val m = repo.supertypes(owner).firstNotNullOfOrNull { repo.classes[it]?.method(name, desc) } ?: return false
         return isTrivialAccessor(m)

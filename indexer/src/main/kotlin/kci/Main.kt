@@ -25,6 +25,7 @@ Kotlin 호출 그래프 인덱서 — 컴파일된 .class 를 읽어 graph.json 
   --out <file>             출력 파일 (기본: graph.json)
   --report <file>          리포트 파일 (기본: index-report.md)
   --no-source              함수 소스 원문을 넣지 않음
+  --extra-source <dirs>    추가 소스 루트(콤마 구분). 사내 공통 모듈 소스처럼 이 서비스 밖에 있는 src/main/kotlin
 """
 
 const val INDEXER_VERSION = "0.1.0"
@@ -39,7 +40,8 @@ fun main(args: Array<String>) {
 
     val (graph, inputs) = try {
         runIndex(root, basePackages, opts["service"], withSource = "no-source" !in opts,
-            bootJar = opts["boot-jar"]?.let { File(it) }, gitSha = opts["git-sha"] ?: System.getenv("CI_COMMIT_SHA"))
+            bootJar = opts["boot-jar"]?.let { File(it) }, gitSha = opts["git-sha"] ?: System.getenv("CI_COMMIT_SHA"),
+            extraSources = opts["extra-source"]?.split(',')?.map { File(it.trim()).absoluteFile.normalize() }.orEmpty())
     } catch (e: IllegalStateException) {
         System.err.println("[indexer] ${e.message}"); exitProcess(1)
     }
@@ -62,6 +64,7 @@ fun runIndex(
     withSource: Boolean = true,
     bootJar: File? = null,
     gitSha: String? = null,
+    extraSources: List<File> = emptyList(),
 ): Pair<Graph, Inputs> {
     val inputs = Inputs.discover(root, listOfNotNull(bootJar))
     check(inputs.classDirs.isNotEmpty()) { "build/classes/kotlin/main 을 찾지 못했습니다. 먼저 ./gradlew classes (또는 bootJar) 를 실행하세요. root=$root" }
@@ -69,7 +72,7 @@ fun runIndex(
     inputs.classDirs.forEach { repo.loadProjectDir(it) }
     inputs.bootJars.forEach { runCatching { repo.loadBootJar(it) }.onFailure { e -> System.err.println("[indexer] bootJar 읽기 실패 ${it.name}: ${e.message}") } }
     val svc = service ?: inputs.config["spring.application.name"] ?: root.name
-    val sources = if (withSource) SourceMapper(root, inputs.sourceRoots) else null
+    val sources = if (withSource) SourceMapper(root, inputs.sourceRoots + extraSources.filter { it.isDirectory }) else null
     return Indexer(repo, inputs.config, sources, svc, gitSha, INDEXER_VERSION).run() to inputs
 }
 

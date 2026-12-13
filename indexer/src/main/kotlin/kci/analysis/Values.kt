@@ -113,8 +113,12 @@ class MethodFlow(val owner: String, val method: MethodNode, private val repo: Cl
                 Opcodes.DUP, Opcodes.DUP_X1, Opcodes.DUP_X2 ->
                     frame(insn)?.let { f -> resolve(f.getStack(f.stackSize - 1), depth + 1, seen) } ?: setOf(V.Unknown)
                 in Opcodes.ICONST_M1..Opcodes.ICONST_5 -> setOf(V.Const(insn.opcode - Opcodes.ICONST_0))
+                Opcodes.LCONST_0, Opcodes.LCONST_1 -> setOf(V.Const((insn.opcode - Opcodes.LCONST_0).toLong()))
                 else -> setOf(V.Unknown)
             }
+            // -3, 100, 1000 같은 정수 리터럴 (bipush/sipush). 오류코드 enum 의 code: Int 필드가 여기로 온다
+            is org.objectweb.asm.tree.IntInsnNode ->
+                if (insn.opcode == Opcodes.BIPUSH || insn.opcode == Opcodes.SIPUSH) setOf(V.Const(insn.operand)) else setOf(V.Unknown)
             is MethodInsnNode -> {
                 // 박싱(Long.valueOf 등)과 String.valueOf 는 인자를 그대로 따라간다
                 if ((insn.name == "valueOf" && insn.owner.startsWith("java/lang/")) || insn.owner == "kotlin/coroutines/jvm/internal/Boxing") {

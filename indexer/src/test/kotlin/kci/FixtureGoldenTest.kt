@@ -122,6 +122,21 @@ class FixtureGoldenTest {
         }
 
         @Test
+        fun `오류코드 enum 의 정수 필드도 추출한다`() {
+            val byName = g.errorCodes.associateBy { it.name }
+            // sipush 422 / bipush -100 / iconst_m1 / iconst_3
+            assertEquals(422, byName.getValue("ORDER_LIMIT_EXCEEDED").fields["status"])
+            assertEquals(-100, byName.getValue("ORDER_LIMIT_EXCEEDED").fields["priority"])
+            assertEquals(-1, byName.getValue("USER_NOT_FOUND").fields["priority"])
+            assertEquals(3, byName.getValue("ORDER_NOT_FOUND").fields["priority"])
+            // 기본값 인자를 쓴 항목 (합성 생성자 + mask): 명시한 값은 살리고, 기본값 자리는 null
+            val inv = byName.getValue("INVALID_INPUT")
+            assertEquals("C-0001", inv.code)
+            assertEquals("입력값이 올바르지 않습니다", inv.message)
+            assertEquals(null, inv.fields["status"])
+        }
+
+        @Test
         fun `예외 핸들러를 전달형과 고정형으로 분류한다`() {
             val h = g.exceptionHandlers.associateBy { it.fn.substringAfter('#').substringBefore('(') }
             assertEquals("PASS_THROUGH", h.getValue("handleBusiness").mode)
