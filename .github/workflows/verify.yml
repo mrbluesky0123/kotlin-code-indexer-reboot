@@ -39,7 +39,9 @@ jobs:
             cat out/$s-report.md >> "$GITHUB_STEP_SUMMARY"
           done
       - uses: actions/upload-artifact@v4
-        with: { name: fixtures-graph-kotlin-${{ matrix.kotlin }}, path: out/ }
+        with:
+          name: fixtures-graph-kotlin-${{ matrix.kotlin }}
+          path: out/
 
   petclinic:
     runs-on: ubuntu-latest
