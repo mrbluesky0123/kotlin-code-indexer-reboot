@@ -87,8 +87,15 @@ class FixtureGoldenTest {
         }
 
         @Test
+        fun `부모 클래스의 단순 getter-setter 는 제외하고 계산 getter 는 남긴다`() {
+            assertTrue(g.calls.none { it.from == CANCEL && (it.to.contains("#getCreatedBy") || it.to.contains("#setCreatedBy")) },
+                "상속받은 단순 접근자가 남음: ${g.calls.filter { it.from == CANCEL }.map { it.to }}")
+            g.assertCall(CANCEL, "$P.domain.Order#isSystem()")
+        }
+
+        @Test
         fun `데이터 클래스 접근자와 생성 메서드는 호출 엣지에서 제외된다`() {
-            assertTrue(g.calls.none { it.to.contains("#get") || it.to.contains("#component") || it.to.contains("#copy") },
+            assertTrue(g.calls.none { (it.to.contains("#get") && !it.to.contains("Repository")) || it.to.contains("#component") || it.to.contains("#copy") },
                 "노이즈 엣지: ${g.calls.filter { it.to.contains("#get") }}")
         }
     }

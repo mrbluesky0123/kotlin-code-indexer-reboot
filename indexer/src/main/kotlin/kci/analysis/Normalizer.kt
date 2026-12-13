@@ -134,7 +134,8 @@ class Normalizer(private val repo: ClassRepo) {
     fun isNoiseCallee(owner: String, name: String, desc: String): Boolean {
         if (name.matches(Regex("component\\d+")) || name == "copy" || name == "copy\$default") return true
         if (name in setOf("equals", "hashCode", "toString")) return true
-        val m = repo.classes[owner]?.method(name, desc) ?: return false
+        // 부모 클래스에 선언된 프로퍼티 getter 도 있으니 (예: Pet#getName 은 NamedEntity 에 선언) 상속 계층을 따라 찾는다
+        val m = repo.supertypes(owner).firstNotNullOfOrNull { repo.classes[it]?.method(name, desc) } ?: return false
         return isTrivialAccessor(m)
     }
 
@@ -142,8 +143,11 @@ class Normalizer(private val repo: ClassRepo) {
         if (!(m.name.startsWith("get") || m.name.startsWith("set") || m.name.startsWith("is"))) return false
         val real = m.instructions.toArray().filter { it.opcode >= 0 }
         val hasField = real.any { it is FieldInsnNode }
-        val hasCall = real.any { it is MethodInsnNode && !it.owner.startsWith("kotlin/jvm/internal/Intrinsics") }
-        return hasField && !hasCall && real.size <= 8
+        // null 체크(Intrinsics.checkNotNull*, lateinit 미초기화 예외)는 무시, areEqual 같은 비교는 로직으로 본다
+        val hasCall = real.any { it is MethodInsnNode && !(it.owner == "kotlin/jvm/internal/Intrinsics" && (it.name.startsWith("check") || it.name.startsWith("throw"))) }
+        // 분기가 있으면 계산 로직이 있는 getter (예: val isNew get() = id == null) → 남긴다
+        val hasBranch = real.any { it is org.objectweb.asm.tree.JumpInsnNode }
+        return hasField && !hasCall && !hasBranch && real.size <= 8
     }
 
     /** access$foo 접근자의 실제 대상. 필드 접근자면 null. */

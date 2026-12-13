@@ -54,6 +54,7 @@ class OrderService(
     @Transactional
     fun cancel(orderId: Long, reason: String) {
         val order = orderRepository.findById(orderId).orElse(null) ?: throw BusinessException(ErrorCode.ORDER_NOT_FOUND)
+        if (order.isSystem) order.createdBy = "user"   // 상속받은 단순 getter/setter 는 제외, 계산 getter(isSystem)는 유지
         order.status = "CANCELED"
         // KafkaTemplate 직접 발행 (토픽 = @Value 설정값)
         kafkaTemplate.send(orderCanceledTopic, order.id.toString(), OrderCanceled(order.id, reason))

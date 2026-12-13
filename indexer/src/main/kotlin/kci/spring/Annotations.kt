@@ -103,5 +103,6 @@ object SpringTypes {
 fun normalizePath(vararg parts: String?): String {
     val joined = parts.filterNotNull().filter { it.isNotBlank() }.joinToString("/") { it.trim('/') }
     val p = "/" + joined.replace(Regex("/+"), "/").trim('/')
-    return p.replace(Regex("""\{[^}]*}"""), "{*}")
+    // {orderId} 와 Spring 와일드카드 세그먼트 * 는 모두 "세그먼트 하나" → {*}
+    return p.replace(Regex("""\{[^}]*}"""), "{*}").split('/').joinToString("/") { if (it == "*") "{*}" else it }
 }
