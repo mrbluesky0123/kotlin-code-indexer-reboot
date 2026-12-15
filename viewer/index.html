@@ -76,7 +76,7 @@ ul.l li span{color:var(--mute);flex:none}
 .e.http{stroke:var(--skyd);stroke-width:2.6}.e.kafka{stroke:var(--skyd);stroke-width:2.6;stroke-dasharray:8 5}
 .e.impl{stroke-dasharray:3 3;stroke-width:1.2}.e.throws{stroke:var(--org);stroke-dasharray:5 4}.e.db{stroke-dasharray:1 3}
 .el{font:600 12px Inter,sans-serif;fill:var(--ink);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
-.dim{opacity:.16}.hot{stroke:var(--ink);stroke-width:2.4;opacity:1}.e.hot.http,.e.hot.kafka{stroke:var(--skyd);stroke-width:3.4}.e.hot.throws{stroke:var(--org)}
+#vp.focus .n:not(.on),#vp.focus [data-i]:not(.on){opacity:.16}.hot{stroke:var(--ink);stroke-width:2.4;opacity:1}.e.hot.http,.e.hot.kafka{stroke:var(--skyd);stroke-width:3.4}.e.hot.throws{stroke:var(--org)}
 @media(max-width:900px){html,body{height:auto}main{grid-template-columns:minmax(0,1fr)}#wrap{height:62vh}aside{border-left:0;border-top:1px solid var(--line)}.key{margin-left:0}}
 </style>
 </head>
@@ -123,11 +123,11 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const sn=fq=>{const s=String(fq||'');return s.slice(s.lastIndexOf('.')+1)};
 const cut=(s,n)=>s.length>n?s.slice(0,n-1)+'…':s;
 const h=(t,a,...kids)=>{const e=document.createElement(t);for(const k in a||{}){if(k==='on')e.onclick=a.on;else if(k==='text')e.textContent=a.text;else e.setAttribute(k,a[k])}for(const c of kids.flat())if(c!=null&&c!==false)e.append(c.nodeType?c:document.createTextNode(c));return e};
-const cache={};let lastW=0,G=null,cur='msa',sel=null,T={k:1,x:0,y:0};
+const cache={},EL={n:new Map(),e:[],lit:[]};let lastW=0,G=null,cur='msa',sel=null,T={k:1,x:0,y:0};
 
 function build(key,graphs){
  const N=new Map(),E=[],seen=new Set(),ecs=new Map(),handlers={},svcs=[];
- const addE=(s,t,type,label,extra)=>{const k=s+'|'+t+'|'+type;if(seen.has(k))return;seen.add(k);E.push({s,t,type,label,...extra})};
+ const addE=(s,t,type,label,extra)=>{const k=s+'|'+t+'|'+type;if(seen.has(k))return;seen.add(k);E.push({s,t,type,label,...extra,i:E.length})};
  for(const g of graphs){const svc=g.service;svcs.push(svc);handlers[svc]=g.exceptionHandlers||[];for(const ec of g.errorCodes||[])ecs.set(ec.id,ec)}
  for(const g of graphs){
   const svc=g.service,fm=new Map(g.functions.map(f=>[f.id,f]));
@@ -161,17 +161,28 @@ function build(key,graphs){
  return {N,E,handlers,svcs,links,broken};
 }
 function layout(N,lanes){
- const memo=new Map(),stack=new Set();
- const rank=n=>{if(memo.has(n.id))return memo.get(n.id);if(stack.has(n.id))return 0;stack.add(n.id);let r=0;for(const e of n.inn)r=Math.max(r,rank(N.get(e.s))+1);stack.delete(n.id);memo.set(n.id,r);return r};
- for(const n of N.values())n.r=rank(n);
- const cnt={};for(const n of N.values()){const k=n.svc+'|'+n.r;cnt[k]=(cnt[k]||0)+1}
+ // 재귀 없이: (1) 명시적 스택 DFS 로 순환을 만드는 역방향 엣지만 골라 빼고 (2) 위상 순서로 깊이(최장 경로) 계산.
+ // 회사 코드처럼 수천~수만 함수 + 재귀/상호호출이 있어도 콜 스택을 쓰지 않는다.
+ const ids=[...N.keys()],idx=new Map(ids.map((k,i)=>[k,i])),n=ids.length;
+ const outs=ids.map(k=>N.get(k).out.map(e=>idx.get(e.t)));
+ const color=new Uint8Array(n),back=new Set();  // 0 미방문, 1 스택 위, 2 완료
+ const roots=[...ids.keys()].sort((a,b)=>(N.get(ids[a]).inn.length>0)-(N.get(ids[b]).inn.length>0));
+ for(const r of roots){if(color[r])continue;const st=[[r,0]];color[r]=1;
+  while(st.length){const top=st[st.length-1],[v,k]=top;
+   if(k<outs[v].length){top[1]++;const w=outs[v][k];if(color[w]===1)back.add(v+'>'+w);else if(!color[w]){color[w]=1;st.push([w,0])}}
+   else{color[v]=2;st.pop()}}}
+ const indeg=new Int32Array(n),rk=new Int32Array(n);
+ for(let v=0;v<n;v++)for(const w of outs[v])if(!back.has(v+'>'+w))indeg[w]++;
+ const q=[];for(let v=0;v<n;v++)if(!indeg[v])q.push(v);
+ for(let h=0;h<q.length;h++){const v=q[h];for(const w of outs[v]){if(back.has(v+'>'+w))continue;if(rk[v]+1>rk[w])rk[w]=rk[v]+1;if(--indeg[w]===0)q.push(w)}}
+ let maxR=0;ids.forEach((k,i)=>{const r=rk[i];N.get(k).r=r;if(r>maxR)maxR=r});
+ const grp=new Map();for(const v of N.values()){const k=v.svc+'|'+v.r;let a=grp.get(k);if(!a)grp.set(k,a=[]);a.push(v)}
  let y=0;const top={},hgt={};
- for(const l of lanes){const m=Math.max(1,...Object.entries(cnt).filter(([k])=>k.startsWith(l+'|')).map(([,v])=>v));top[l]=y;hgt[l]=LH+m*RH;y+=hgt[l]+LG}
- const maxR=Math.max(0,...[...N.values()].map(n=>n.r));
+ for(const l of lanes){let m=1;for(const [k,a] of grp)if(k.startsWith(l+'|')&&a.length>m)m=a.length;top[l]=y;hgt[l]=LH+m*RH;y+=hgt[l]+LG}
  for(let r=0;r<=maxR;r++)for(const l of lanes){
-  const grp=[...N.values()].filter(n=>n.r===r&&n.svc===l);
-  grp.forEach(n=>{const ps=n.inn.map(e=>N.get(e.s)).filter(p=>p.y!=null);n.b=ps.length?ps.reduce((a,p)=>a+p.y,0)/ps.length:n.id.length});
-  grp.sort((a,b)=>a.b-b.b||a.id.localeCompare(b.id)).forEach((n,i)=>{n.x=40+r*CW;n.y=top[l]+LH+i*RH})}
+  const g=grp.get(l+'|'+r);if(!g)continue;
+  for(const v of g){let s=0,c=0;for(const e of v.inn){const p=N.get(e.s);if(p.y!=null){s+=p.y;c++}}v.b=c?s/c:v.id.length}
+  g.sort((a,b)=>a.b-b.b||a.id.localeCompare(b.id)).forEach((v,i)=>{v.x=40+r*CW;v.y=top[l]+LH+i*RH})}
  N.lanes=lanes.map(l=>({l,y:top[l],h:hgt[l]}));N.W=80+(maxR+1)*CW;N.H=y;
 }
 const tops=n=>{if(n.type==='topic')return['Kafka topic',n.name];if(n.type==='err')return[n.ec?.code||sn(n.code.split('#')[0]),n.code.split('#')[1]];if(n.type==='tbl')return['테이블',n.name];
@@ -187,22 +198,28 @@ function draw(){
  for(const n of N.values()){const [a,b]=tops(n);const cls=n.type==='fn'?n.role:n.type;
   s+=`<g class="n ${cls}" data-id="${esc(n.id)}" tabindex="0" role="button" transform="translate(${n.x},${n.y})"><rect width="${NW}" height="${NH}" rx="9"/><text x="10" y="18">${esc(cut(a,32))}</text><text class="t2" x="10" y="36">${esc(cut(b,29))}</text><title>${esc(n.id)}</title></g>`}
  $('vp').innerHTML=s;$('msg').style.display='none';
+ EL.n=new Map([...$('vp').querySelectorAll('.n')].map(g=>[g.dataset.id,g]));EL.e=[];for(const x of $('vp').querySelectorAll('[data-i]'))(EL.e[+x.dataset.i]||=[]).push(x);EL.lit=[];
 }
 const apply=()=>$('vp').setAttribute('transform',`translate(${T.x},${T.y}) scale(${T.k})`);
 function fit(){const w=$('wrap').clientWidth,hh=$('wrap').clientHeight;T.k=Math.min(w/G.N.W,hh/G.N.H,1.1)*.96;T.x=(w-G.N.W*T.k)/2;T.y=(hh-G.N.H*T.k)/2;apply()}
 function center(n){const w=$('wrap').clientWidth,hh=$('wrap').clientHeight;T.k=Math.max(T.k,.75);T.x=w/2-(n.x+NW/2)*T.k;T.y=hh/2-(n.y+NH/2)*T.k;apply()}
-function bfs(start,dir){const par=new Map([[start,null]]),q=[start];while(q.length){const id=q.shift();for(const e of G.N.get(id)[dir]){const nx=dir==='out'?e.t:e.s;if(!par.has(nx)){par.set(nx,e);q.push(nx)}}}return par}
+function bfs(start,dir){const par=new Map([[start,null]]),q=[start];for(let qi=0;qi<q.length;qi++){const id=q[qi];for(const e of G.N.get(id)[dir]){const nx=dir==='out'?e.t:e.s;if(!par.has(nx)){par.set(nx,e);q.push(nx)}}}return par}
 const lbl=n=>n.type==='fn'?sn(n.cls)+'.'+n.name:tops(n).join(' ');
 function trail(par,id){const hops=[];let cur=id;while(par.get(cur)){const e=par.get(cur);hops.unshift(e);cur=e.s}return hops}
 function select(id,move){
  const n=G.N.get(id);if(!n)return;sel=id;
  const down=bfs(id,'out'),up=bfs(id,'inn');
- document.querySelectorAll('#vp .n').forEach(g=>{const k=g.dataset.id;g.classList.toggle('sel',k===id);g.classList.toggle('dim',!down.has(k)&&!up.has(k))});
- document.querySelectorAll('#vp [data-i]').forEach(p=>{const e=G.E[+p.dataset.i];const on=(down.has(e.s)&&down.has(e.t)&&down.get(e.t)===e)||(up.has(e.s)&&up.has(e.t)&&up.get(e.s)===e);p.classList.toggle('dim',!on);if(p.tagName==='path')p.classList.toggle('hot',on)});
+ // 노드 수만큼 DOM 을 돌지 않는다: 지난번에 켠 것만 끄고, 이번 경로에 든 것만 켠다
+ for(const x of EL.lit)x.classList.remove('on','hot','sel');EL.lit=[];
+ const lit=x=>{x.classList.add('on');EL.lit.push(x)};
+ for(const k of new Set([...down.keys(),...up.keys()])){const g=EL.n.get(k);if(g)lit(g)}
+ for(const par of [down,up])for(const e of par.values())if(e)for(const x of EL.e[e.i]||[]){lit(x);if(x.tagName==='path')x.classList.add('hot')}
+ const sg=EL.n.get(id);if(sg)sg.classList.add('sel');$('vp').classList.add('focus');
  panel(n,down,up);if(move)center(n);
 }
 const go=id=>h('button',{class:'lnk',on:()=>select(id,true),text:lbl(G.N.get(id))});
-function hl(src){const re=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|@[A-Za-z_]\w*|\b(?:fun|val|var|class|interface|object|data|enum|open|abstract|override|private|protected|internal|return|if|else|when|for|while|throw|try|catch|is|in|as|null|true|false|this|suspend|companion|lateinit|by|init|constructor)\b)/g;
+function hl(src){if(src.length>200000)return esc(src);try{return hl0(src)}catch(e){return esc(src)}}
+function hl0(src){const re=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"""[\s\S]*?"""|"[^"\\\n]*(?:\\.[^"\\\n]*)*"|@[A-Za-z_]\w*|\b(?:fun|val|var|class|interface|object|data|enum|open|abstract|override|private|protected|internal|return|if|else|when|for|while|throw|try|catch|is|in|as|null|true|false|this|suspend|companion|lateinit|by|init|constructor)\b)/g;
  let o='',l=0;for(const m of src.matchAll(re)){o+=esc(src.slice(l,m.index));const t=m[0];const c=t[0]==='/'?'c':t[0]==='"'?'s':t[0]==='@'?'a':'k';o+=`<span class="${c}">${esc(t)}</span>`;l=m.index+t.length}return o+esc(src.slice(l))}
 function code(src,start){const box=h('div',{class:'code'});const n=src.split('\n').length;const g=h('pre',{class:'gut'});g.textContent=Array.from({length:n},(_,i)=>start+i).join('\n');const p=h('pre',{class:'src'});p.innerHTML=hl(src);box.append(g,p);return box}
 function handlerFor(svc,exc,code){return (G.handlers[svc]||[]).find(hd=>hd.exceptions.includes(exc)||hd.errorCodes.includes(code))}
