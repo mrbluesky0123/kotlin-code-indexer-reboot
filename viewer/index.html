@@ -118,7 +118,8 @@ const DS={
   note:'spring-petclinic-kotlin 원본(Kotlin 2.5.0 · Spring Boot 4) 을 그대로 빌드해 JDK 17 에서 인덱싱했습니다. 단순 getter/setter 는 걸러지고 로직이 있는 것만 남습니다.'}
 };
 DS.custom={files:[],lanes:[],start:null,note:''};
-const BIG=1500,UPCAP=150,DOWNCAP=450;let VW=null;
+// BIG: 이 수를 넘으면 선택 함수 주변만 그린다. 지금은 항상 전체를 그린다 (Infinity).
+const BIG=Infinity,UPCAP=150,DOWNCAP=450;let VW=null;
 const NW=224,NH=46,CW=290,RH=64,LH=34,LG=18;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
