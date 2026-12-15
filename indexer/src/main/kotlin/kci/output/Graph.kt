@@ -59,7 +59,7 @@ data class FunctionOut(
 data class CallOut(
     val from: String,
     val to: String,
-    val kind: String,                 // CALL | INLINE | SPRING_EVENT
+    val kind: String,                 // CALL | INLINE | SPRING_EVENT | INTERCEPTOR | FILTER | ASPECT
     val async: Boolean,
     val line: Int?,
     val detail: Map<String, Any?>? = null,
@@ -97,7 +97,7 @@ data class EntityAccessOut(val from: String, val repository: String, val entity:
 
 /**
  * 서비스의 출입구. dir=OUT(나가는 호출) / IN(들어오는 호출).
- * kind = HTTP | KAFKA
+ * kind = HTTP | KAFKA | SCHEDULED(IN 만: @Scheduled 메서드)
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 data class PortOut(
@@ -115,6 +115,8 @@ data class PortOut(
     val topic: TopicOut? = null,
     val messageType: MessageTypeOut? = null,
     val group: String? = null,
+    // SCHEDULED
+    val schedule: String? = null,     // cron:0 0 * * * * | fixedDelay:5000 | fixedRate:1000
     val viaFunction: String? = null,  // 래퍼(예: EventPublisher.publish)를 거친 경우 그 함수
     val line: Int? = null,
     val confidence: String,           // EXACT | PARTIAL | UNRESOLVED

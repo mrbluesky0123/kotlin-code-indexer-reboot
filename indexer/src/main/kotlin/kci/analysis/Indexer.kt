@@ -40,6 +40,9 @@ class CallSite(
 /** Kafka 발행 1건. topic/payload 에 Param 이 남아 있으면 아직 호출자 쪽에서 채워야 하는 "요약". */
 data class KafkaUse(val from: FnKey, val topic: Set<V>, val payload: Set<V>, val line: Int?, val viaFunction: FnKey?)
 
+private const val SCHEDULED = "org/springframework/scheduling/annotation/Scheduled"
+private const val SCHEDULES = "org/springframework/scheduling/annotation/Schedules"
+
 class Indexer(
     private val repo: ClassRepo,
     private val config: Config,
@@ -56,6 +59,8 @@ class Indexer(
     private val declared = LinkedHashMap<FnKey, Pair<LoadedClass, MethodNode>>()
     private val referenced = LinkedHashMap<FnKey, String?>()                   // 선언 안 됐지만 호출되는 함수 -> 실제 선언 타입
     private val unresolved = mutableListOf<UnresolvedOut>()
+    /** 출발점이 함수 노드가 아니라서(생성자 등) 버린 호출/throw 수. 리포트용. */
+    var droppedNonFunction = 0; private set
 
     fun run(): Graph {
         collect()
@@ -67,11 +72,22 @@ class Indexer(
         ports += webClientPorts()
         ports += kafkaOutPorts()
         ports += kafkaInPorts()
+        ports += scheduledPorts()
         val eventEdges = springEventEdges()
+        val wiring = SpringWiring(repo, norm, callSites, { it in declared }, { declared.keys.toList() }, unresolved,
+            config["server.servlet.context-path"]).edges(ports)
         val handlers = exceptionHandlers()
         val errorEnums = (throws.map { it.errorCode.substringBefore('#') } + handlers.flatMap { h -> h.errorCodes.map { it.substringBefore('#') } }).toSet()
         val errorCodes = errorCodes(errorEnums)
         val (repos, access) = repositories(calls)
+
+        // 출발점이 함수 노드가 아닌 기록(생성자 <init> / static 초기화 등에서 나가는 호출·throw)은 버린다.
+        // 생성자는 노드로 만들지 않기로 했으므로, 남겨두면 Neo4j 에서 출발 노드 없는 엣지가 된다.
+        val functions = functionsOut()
+        val fnIds = functions.mapTo(HashSet()) { it.id }
+        val allCalls = (calls + eventEdges + wiring).filter { it.from in fnIds && it.to in fnIds }
+        droppedNonFunction = (calls + eventEdges + wiring).size - allCalls.size +
+            throws.count { it.from !in fnIds } + throwsEx.count { it.from !in fnIds }
 
         return Graph(
             service = service,
@@ -79,16 +95,16 @@ class Indexer(
             indexedAt = Instant.now().toString(),
             indexerVersion = indexerVersion,
             classes = classesOut(),
-            functions = functionsOut(),
-            calls = (calls + eventEdges).distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 }, { it.to })),
+            functions = functions,
+            calls = allCalls.distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 }, { it.to })),
             overrides = overrides.distinct().sortedBy { it.iface + it.impl },
             errorCodes = errorCodes.sortedBy { it.id },
-            throws = throws.distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 })),
-            throwsException = throwsEx.distinct().sortedBy { it.from },
+            throws = throws.filter { it.from in fnIds }.distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 })),
+            throwsException = throwsEx.filter { it.from in fnIds }.distinct().sortedBy { it.from },
             exceptionHandlers = handlers.sortedBy { it.fn },
             repositories = repos.sortedBy { it.id },
-            entityAccess = access.distinct().sortedWith(compareBy({ it.from }, { it.repository }, { it.method })),
-            ports = ports.distinct().sortedWith(compareBy({ it.kind }, { it.dir }, { it.fn })),
+            entityAccess = access.filter { it.from in fnIds }.distinct().sortedWith(compareBy({ it.from }, { it.repository }, { it.method })),
+            ports = ports.filter { it.fn in fnIds }.distinct().sortedWith(compareBy({ it.kind }, { it.dir }, { it.fn })),
             unresolved = unresolved.distinct().sortedBy { it.toString() },
         )
     }
@@ -592,6 +608,28 @@ class Indexer(
         val c = repo.classes[internalName]
         val fields = c?.node?.fields?.filter { it.access and (Opcodes.ACC_STATIC or Opcodes.ACC_SYNTHETIC) == 0 }?.map { it.name }
         return MessageTypeOut(internalName.toFqn(), internalName.substringAfterLast('/').substringAfterLast('$'), fields)
+    }
+
+    // ------------------------------------------------------------------ 6b. @Scheduled (IN 진입점)
+
+    private fun scheduledPorts(): List<PortOut> {
+        val out = mutableListOf<PortOut>()
+        for (c in repo.classes.values) for (m in c.node.methods) {
+            val anns = m.anns()
+            val list = anns.filter { it.type == SCHEDULED } + anns.filter { it.type == SCHEDULES }.flatMap { a ->
+                (a.values["value"] as? List<*>)?.filterIsInstance<Ann>().orEmpty()
+            }
+            if (list.isEmpty()) continue
+            val fn = norm.realOf(c.name, m) ?: continue
+            for (a in list) {
+                val (k, raw) = listOf("cron", "fixedDelayString", "fixedRateString", "fixedDelay", "fixedRate")
+                    .firstNotNullOfOrNull { k -> a.values[k]?.toString()?.takeIf { it.isNotEmpty() && it != "-1" }?.let { k.removeSuffix("String") to it } }
+                    ?: ("unknown" to "")
+                val resolved = config.resolve(raw)
+                out += PortOut("IN", "SCHEDULED", fn.id, schedule = "$k:${resolved ?: raw}", confidence = if (resolved != null) "EXACT" else "PARTIAL")
+            }
+        }
+        return out
     }
 
     // ------------------------------------------------------------------ 7. Kafka 수신 (IN)

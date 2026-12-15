@@ -119,6 +119,7 @@ const DS={
 };
 DS.custom={files:[],lanes:[],start:null,note:''};
 // BIG: 이 수를 넘으면 선택 함수 주변만 그린다. 지금은 항상 전체를 그린다 (Infinity).
+const WIRED={INTERCEPTOR:'인터셉터',FILTER:'필터',ASPECT:'AOP'};
 const BIG=Infinity,UPCAP=150,DOWNCAP=450;let VW=null;
 const NW=224,NH=46,CW=290,RH=64,LH=34,LG=18;
 const $=id=>document.getElementById(id);
@@ -135,7 +136,7 @@ function build(key,graphs){
  for(const g of graphs){
   const svc=g.service,fm=new Map(g.functions.map(f=>[f.id,f]));
   const fn=id=>{if(!N.has(id)){const f=fm.get(id);const [c,m]=id.split('#');N.set(id,{id,type:'fn',svc,f,cls:c,name:f?.name||m.split('(')[0],ports:[]})}return N.get(id)};
-  for(const c of g.calls){fn(c.from);fn(c.to);addE(c.from,c.to,c.kind==='SPRING_EVENT'?'event':c.async?'async':'call',c.kind==='SPRING_EVENT'?'event '+(c.detail?.phase||''):'',{line:c.line})}
+  for(const c of g.calls){fn(c.from);fn(c.to);addE(c.from,c.to,c.kind==='SPRING_EVENT'?'event':c.async?'async':'call',c.kind==='SPRING_EVENT'?'event '+(c.detail?.phase||''):WIRED[c.kind]?WIRED[c.kind]+' '+(c.detail?.pattern||c.detail?.advice||''):'',{line:c.line})}
   for(const o of g.overrides||[]){fn(o.iface);fn(o.impl);addE(o.iface,o.impl,'impl',o.primary?'impl · @Primary':'impl')}
   for(const p of g.ports)fn(p.fn).ports.push(p);
   for(const t of g.throws){if(!t.errorCode)continue;fn(t.from);const id='err:'+t.errorCode;if(!N.has(id))N.set(id,{id,type:'err',svc,code:t.errorCode,ec:ecs.get(t.errorCode)});addE(t.from,id,'throws','',{exception:t.exception,via:t.via,viaFunction:t.viaFunction,line:t.line})}
@@ -207,7 +208,7 @@ function around(id){
 }
 function refocus(id){makeView(around(id));draw();select(id,true)}
 const tops=n=>{if(n.type==='topic')return['Kafka topic',n.name];if(n.type==='err')return[n.ec?.code||sn(n.code.split('#')[0]),n.code.split('#')[1]];if(n.type==='tbl')return['테이블',n.name];
- let p=n.ports[0];const l1=n.role==='entry'?p.method+' '+p.path:n.role==='listener'?'@KafkaListener':n.role==='client'?(p=n.ports.find(q=>q.dir==='OUT'&&q.kind==='HTTP'),(p.client==='WEBCLIENT'?'WebClient → ':'Feign → ')+(p.targetService||'?')):sn(n.cls);
+ let p=n.ports[0];const l1=n.role==='entry'?p.method+' '+p.path:n.role==='listener'?(p.kind==='SCHEDULED'?'@Scheduled':'@KafkaListener'):n.role==='client'?(p=n.ports.find(q=>q.dir==='OUT'&&q.kind==='HTTP'),(p.client==='WEBCLIENT'?'WebClient → ':'Feign → ')+(p.targetService||'?')):sn(n.cls);
  return[l1,(n.role==='entry'||n.role==='listener'||n.role==='client'?sn(n.cls)+'.':'')+n.name+'()']};
 function draw(){
  const {N,E}=VW;let s='';
@@ -260,7 +261,7 @@ function panel(n,down,up){
  if(n.type==='fn'){
   if(n.f?.file)A.append(h('div',{class:'file',text:n.f.file+(n.f.lines?':'+n.f.lines[0]+'–'+n.f.lines[1]:'')}));
   if(n.f?.inheritedFrom)A.append(h('div',{class:'file',text:'구현: '+n.f.inheritedFrom}));
-  const tags=h('div');for(const p of n.ports)tags.append(h('span',{class:'tag '+p.kind.toLowerCase(),text:p.kind==='HTTP'?`${p.dir} ${p.method} ${p.path}${p.targetService?' → '+p.targetService:''}${p.client?' · '+p.client:''}${p.viaFunction?' · '+sn(p.viaFunction.split('#')[0])+'.'+p.viaFunction.split('#')[1].split('(')[0]+' 경유':''}`:`${p.dir} ${p.topic?.value} · ${p.messageType?.simpleName||'타입 미상'}${p.group?' · '+p.group:''}${p.viaFunction?' · '+sn(p.viaFunction.split('#')[0])+' 경유':''}`}));if(n.ports.length)A.append(tags);
+  const tags=h('div');for(const p of n.ports)tags.append(h('span',{class:'tag '+p.kind.toLowerCase(),text:p.kind==='HTTP'?`${p.dir} ${p.method} ${p.path}${p.targetService?' → '+p.targetService:''}${p.client?' · '+p.client:''}${p.viaFunction?' · '+sn(p.viaFunction.split('#')[0])+'.'+p.viaFunction.split('#')[1].split('(')[0]+' 경유':''}`:p.kind==='SCHEDULED'?`@Scheduled ${p.schedule||''}`:`${p.dir} ${p.topic?.value} · ${p.messageType?.simpleName||'타입 미상'}${p.group?' · '+p.group:''}${p.viaFunction?' · '+sn(p.viaFunction.split('#')[0])+' 경유':''}`}));if(n.ports.length)A.append(tags);
   if(n.f?.kdoc)A.append(h('div',{class:'kdoc',text:n.f.kdoc}));
  }
  if(n.type==='err'){const ec=n.ec;if(ec?.message)A.append(h('div',{class:'kdoc',text:ec.message}));A.append(h('div',{class:'file',text:n.code.replace('#','.')}))}
@@ -269,7 +270,7 @@ function panel(n,down,up){
  if(errs.length){A.append(h('h3',{text:`여기서 닿는 오류코드 ${errs.length}종`}));for(const k of errs.slice(0,40))A.append(errCard(G.N.get(k),trail(down,k)));if(errs.length>40)A.append(h('p',{class:'kick',text:`외 ${errs.length-40}종 (검색으로 오류코드를 직접 찾을 수 있습니다)`}))}
  if(n.type==='err'){A.append(h('h3',{text:'던지는 곳'}),h('ul',{class:'l'},n.inn.map(e=>h('li',null,go(e.s),h('span',{text:sn(e.exception)+(e.via==='helper'?' · 헬퍼':'')})))))}
  const entries=[...up.keys()].filter(k=>k!==n.id&&['entry','listener'].includes(G.N.get(k).role));
- if(entries.length){A.append(h('h3',{text:`이 지점에 닿는 진입점 ${entries.length}개`}),capList(entries,100,k=>{const m=G.N.get(k),p=m.ports.find(p=>p.dir==='IN');return h('li',null,go(k),h('span',{text:p.kind==='HTTP'?p.method+' '+p.path:p.topic?.value}))}))}
+ if(entries.length){A.append(h('h3',{text:`이 지점에 닿는 진입점 ${entries.length}개`}),capList(entries,100,k=>{const m=G.N.get(k),p=m.ports.find(p=>p.dir==='IN');return h('li',null,go(k),h('span',{text:p.kind==='HTTP'?p.method+' '+p.path:p.kind==='SCHEDULED'?'@Scheduled '+(p.schedule||''):p.topic?.value}))}))}
  if(n.type==='fn'){
   const cs=n.out.filter(e=>['call','async','event','http','kafka','impl'].includes(e.type));if(cs.length)A.append(h('h3',{text:'호출하는 것'}),capList(cs,200,e=>h('li',null,go(e.t),h('span',{text:(e.type==='call'?'':e.type+' ')+(e.line?'L'+e.line:'')}))));
   const cb=n.inn.filter(e=>e.type!=='kafka'||true);if(cb.length)A.append(h('h3',{text:`호출되는 곳 ${cb.length}곳`}),capList(cb,200,e=>h('li',null,go(e.s),h('span',{text:e.type==='call'?(e.line?'L'+e.line:''):e.type}))));

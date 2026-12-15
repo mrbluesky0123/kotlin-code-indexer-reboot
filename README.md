@@ -65,7 +65,7 @@ HTML 이 너무 크면 `view --no-source` 로 함수 소스를 빼고 만든다 
 
 | 항목 | 예시 |
 |---|---|
-| 호출 (`calls`) | `OrderService#place → OrderRepository#save` (리시버 타입별로 구분), 코루틴 `launch` 안의 호출은 `async=true` |
+| 호출 (`calls`) | `OrderService#place → OrderRepository#save` (리시버 타입별로 구분), 코루틴 `launch` 안의 호출은 `async=true`. 생성자(`init` 블록·프로퍼티 초기화)에서 나가는 호출·throw 는 넣지 않는다 (출발점은 항상 `functions` 에 있는 함수) |
 | 구현체 (`overrides`) | `PaymentGateway#authorize → TossGateway#authorize (primary)` |
 | 오류코드 (`throws`) | `throw BusinessException(ErrorCode.X)`, `orElseThrow { ... }`, 헬퍼 `fail(ErrorCode.X)` 경유 |
 | 오류코드 내용 (`errorCodes`) | `ORDER_LIMIT_EXCEEDED = O-1001 "주문 한도를 초과했습니다"` |
@@ -75,6 +75,10 @@ HTML 이 너무 크면 `view --no-source` 로 함수 소스를 빼고 만든다 
 | Kafka 포트 | `KafkaTemplate.send` = OUT (래퍼 함수를 거쳐도 실제 호출자로 기록), `@KafkaListener`/`@KafkaHandler` = IN |
 | Spring 이벤트 | `publishEvent(X)` → `@EventListener`/`@TransactionalEventListener(X)` (phase 기록) |
 | 엔티티 접근 | Spring Data 리포지토리 호출을 READ/WRITE 로 |
+| 인터셉터 (`kind=INTERCEPTOR`) | `WebMvcConfigurer.addInterceptors` 의 `addPathPatterns`/`excludePathPatterns` 를 읽어 해당 경로의 컨트롤러 메서드 → `preHandle`/`postHandle`/`afterCompletion` |
+| 필터 (`kind=FILTER`) | `@Component` 필터는 모든 API, `FilterRegistrationBean.addUrlPatterns`·`@WebFilter(urlPatterns)` 는 그 경로만 → `doFilter`/`doFilterInternal`/`filter` |
+| AOP (`kind=ASPECT`) | 포인트컷에 걸리는 함수 → 어드바이스. `@annotation`(바인딩 포함)·`@within`·`within`·`execution`·이름 있는 `@Pointcut`·`&& \|\| !` |
+| 스케줄러 | `@Scheduled` 메서드 = IN 포트 `kind=SCHEDULED` (`schedule=cron:...`) |
 | 소스 | 함수마다 어노테이션·KDoc·본문 전체 원문 (`source`), 클래스 선언부 |
 
 서비스 간 연결은 인덱서가 하지 않는다. 각 서비스는 자기 `ports` 만 내보내고, **서버의 Linker 가 같은 키끼리 잇는다** (아래 참고).

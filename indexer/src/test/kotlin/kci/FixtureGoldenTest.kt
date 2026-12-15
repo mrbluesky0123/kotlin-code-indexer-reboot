@@ -163,7 +163,7 @@ class FixtureGoldenTest {
             assertEquals(feign.method, endpoint.method)
 
             val orders = graph("order-service").ports.filter { it.kind == "HTTP" && it.dir == "IN" }.map { "${it.method} ${it.path}" }.toSet()
-            assertEquals(setOf("POST /api/v1/orders", "POST /api/v1/orders/{*}/cancel"), orders)
+            assertEquals(setOf("POST /api/v1/orders", "POST /api/v1/orders/{*}/cancel", "GET /api/v1/orders/health"), orders)
         }
 
         @Test
@@ -283,6 +283,72 @@ class FixtureGoldenTest {
             assertEquals("point.accrued", p.topic?.value)
             assertEquals("PointAccrued", p.messageType?.simpleName)
             assertEquals("EXACT", p.confidence)
+        }
+    }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("Spring 이 대신 부르는 것들 (인터셉터 / 필터 / Aspect / @Scheduled) 과 생성자")
+    inner class SpringWired {
+        private val g = graph("order-service")
+        private val ctl = "$P.api.OrderController"
+        private val create = "$ctl#create($P.api.CreateOrderRequest)"
+        private val cancel = "$ctl#cancel(long)"
+        private val health = "$ctl#health()"
+        private val auth = "$P.web.AuthInterceptor#preHandle(jakarta.servlet.http.HttpServletRequest,jakarta.servlet.http.HttpServletResponse,java.lang.Object)"
+        private val audit = "$P.web.AuditInterceptor#afterCompletion(jakarta.servlet.http.HttpServletRequest,jakarta.servlet.http.HttpServletResponse,java.lang.Object,java.lang.Exception)"
+        private val trace = "$P.web.TraceFilter#doFilterInternal(jakarta.servlet.http.HttpServletRequest,jakarta.servlet.http.HttpServletResponse,jakarta.servlet.FilterChain)"
+        private val reqId = "$P.web.RequestIdFilter#doFilterInternal(jakarta.servlet.http.HttpServletRequest,jakarta.servlet.http.HttpServletResponse,jakarta.servlet.FilterChain)"
+        private val loginAdvice = "$P.web.LoginCheckAspect#check(org.aspectj.lang.ProceedingJoinPoint,$P.web.LoginCheck)"
+        private val logAdvice = "$P.web.ServiceLogAspect#log()"
+
+        @Test
+        fun `인터셉터는 addPathPatterns 와 excludePathPatterns 대로 핸들러에 붙는다`() {
+            g.assertCall(create, auth, "INTERCEPTOR")
+            g.assertCall(cancel, auth, "INTERCEPTOR")
+            assertTrue(g.call(health, auth) == null, "health 는 excludePathPatterns 로 빠져야 함")
+            g.assertCall(cancel, audit, "INTERCEPTOR")   // new AuditInterceptor() + listOf("/api/v1/orders/*/cancel")
+            assertTrue(g.call(create, audit) == null, "audit 은 cancel 경로에만")
+            assertEquals("/api/**", g.call(create, auth)!!.detail?.get("pattern"))
+        }
+
+        @Test
+        fun `인터셉터에서 던지는 오류코드가 그 API 에서 닿는다`() {
+            assertTrue(g.throws.any { it.from == auth && it.errorCode == "$P.error.ErrorCode#INVALID_INPUT" }, "AuthInterceptor THROWS 없음")
+        }
+
+        @Test
+        fun `필터는 컴포넌트면 전체, FilterRegistrationBean 이면 urlPatterns 대로`() {
+            for (h in listOf(create, cancel, health)) {
+                g.assertCall(h, reqId, "FILTER")
+                g.assertCall(h, trace, "FILTER")
+            }
+            assertEquals("/api/*", g.call(create, trace)!!.detail?.get("pattern"))
+        }
+
+        @Test
+        fun `Aspect 는 어노테이션 바인딩, 이름 있는 포인트컷, 부정 조합을 해석한다`() {
+            g.assertCall(cancel, loginAdvice, "ASPECT")
+            assertTrue(g.call(create, loginAdvice) == null, "@LoginCheck 없는 create 에는 안 붙음")
+            g.assertCall(PLACE, logAdvice, "ASPECT")
+            g.assertCall(CANCEL, logAdvice, "ASPECT")
+            assertTrue(g.calls.none { it.to == logAdvice && it.from.startsWith(ctl) }, "컨트롤러는 app..*Service 가 아님")
+            assertTrue(g.unresolved.none { it.kind.startsWith("POINTCUT") }, "포인트컷 미해결: ${g.unresolved}")
+        }
+
+        @Test
+        fun `Scheduled 메서드는 진입점 포트가 된다`() {
+            val p = g.ports.singleOrNull { it.kind == "SCHEDULED" } ?: fail("SCHEDULED 포트 없음: ${g.ports}")
+            assertEquals("$P.web.OrderCleanupJob#cleanup()", p.fn)
+            assertEquals("cron:0 0 * * * *", p.schedule)
+        }
+
+        @Test
+        fun `생성자에서 나가는 호출과 throw 는 출력에 남지 않는다 (출발점은 모두 함수 노드)`() {
+            val ids = g.functions.map { it.id }.toSet()
+            assertTrue(g.calls.all { it.from in ids && it.to in ids }, "함수 목록에 없는 출발/도착: ${g.calls.filter { it.from !in ids || it.to !in ids }}")
+            assertTrue(g.throws.all { it.from in ids }, "${g.throws.filter { it.from !in ids }}")
+            assertTrue(g.functions.none { it.name == "<init>" })
         }
     }
 }

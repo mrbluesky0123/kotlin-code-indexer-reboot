@@ -160,6 +160,38 @@ class MethodFlow(val owner: String, val method: MethodNode, private val repo: Cl
         }
     }
 
+    /**
+     * 문자열 목록 인자 복원: "a" / arrayOf("a","b") (vararg 포함) / listOf(...) / setOf(...) / List.of / Arrays.asList.
+     * 원소 중 하나라도 리터럴로 못 풀면 null.
+     */
+    fun strings(sv: SourceValue?, depth: Int = 0): List<String>? {
+        if (depth > 6) return null
+        val o = origin(sv) ?: return null
+        fun lit(v: SourceValue?): String? = template(v).let { ps -> if (ps.all { it is Part.Lit }) ps.joinToString("") { (it as Part.Lit).s } else null }
+        return when {
+            o is TypeInsnNode && o.opcode == Opcodes.ANEWARRAY -> {
+                val out = mutableListOf<String>()
+                for (i in method.instructions) {
+                    if (i.opcode != Opcodes.AASTORE) continue
+                    val f = frame(i) ?: continue
+                    if (origin(f.getStack(f.stackSize - 3)) !== o) continue
+                    out += lit(f.getStack(f.stackSize - 1)) ?: return null
+                }
+                out
+            }
+            o is MethodInsnNode && o.name in setOf("listOf", "setOf", "mutableListOf", "arrayListOf", "mutableSetOf", "arrayOf", "of", "asList") &&
+                o.owner in setOf("kotlin/collections/CollectionsKt", "kotlin/collections/SetsKt", "kotlin/collections/ArraysKt", "java/util/List", "java/util/Set", "java/util/Arrays") -> {
+                val n = Type.getArgumentTypes(o.desc).size
+                when {
+                    n == 0 -> emptyList()
+                    n == 1 && Type.getArgumentTypes(o.desc)[0].sort == Type.ARRAY -> strings(argValue(o, 0, 1), depth + 1)
+                    else -> (0 until n).map { lit(argValue(o, it, n)) ?: return null }
+                }
+            }
+            else -> lit(sv)?.let { listOf(it) }
+        }
+    }
+
     fun resolve(sv: SourceValue, depth: Int = 0, seen: MutableSet<AbstractInsnNode> = HashSet()): Set<V> {
         if (sv.insns.isEmpty()) return setOf(V.Unknown)
         val out = LinkedHashSet<V>()

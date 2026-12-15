@@ -87,6 +87,9 @@ private fun view(args: List<String>) {
 }
 
 /** 인덱싱 실행 (CLI 와 테스트에서 공용). */
+/** 마지막 runIndex 에서 버린 (출발점이 함수가 아닌) 기록 수. 리포트용. */
+var lastDropped = 0
+
 fun runIndex(
     root: File,
     basePackages: List<String>,
@@ -103,7 +106,10 @@ fun runIndex(
     inputs.bootJars.forEach { runCatching { repo.loadBootJar(it) }.onFailure { e -> System.err.println("[indexer] bootJar 읽기 실패 ${it.name}: ${e.message}") } }
     val svc = service ?: inputs.config["spring.application.name"] ?: root.name
     val sources = if (withSource) SourceMapper(root, inputs.sourceRoots + extraSources.filter { it.isDirectory }) else null
-    return Indexer(repo, inputs.config, sources, svc, gitSha, INDEXER_VERSION).run() to inputs
+    val indexer = Indexer(repo, inputs.config, sources, svc, gitSha, INDEXER_VERSION)
+    val graph = indexer.run()
+    lastDropped = indexer.droppedNonFunction
+    return graph to inputs
 }
 
 private fun parseArgs(args: Array<String>): Map<String, String> {
@@ -136,6 +142,9 @@ object Report {
         appendLine("| 오류코드 THROWS | ${g.throws.size} |")
         appendLine("| HTTP 포트 IN/OUT | ${g.ports.count { it.kind == "HTTP" && it.dir == "IN" }} / ${g.ports.count { it.kind == "HTTP" && it.dir == "OUT" }} |")
         appendLine("| Kafka 포트 IN/OUT | ${g.ports.count { it.kind == "KAFKA" && it.dir == "IN" }} / ${g.ports.count { it.kind == "KAFKA" && it.dir == "OUT" }} |")
+        appendLine("| @Scheduled 진입점 | ${g.ports.count { it.kind == "SCHEDULED" }} |")
+        appendLine("| 인터셉터 / 필터 / Aspect 엣지 | ${g.calls.count { it.kind == "INTERCEPTOR" }} / ${g.calls.count { it.kind == "FILTER" }} / ${g.calls.count { it.kind == "ASPECT" }} |")
+        appendLine("| 생성자 등 함수 밖에서 나가 제외한 호출·throw | $lastDropped |")
         appendLine("| 미해결 | ${g.unresolved.size} |")
         if (g.unresolved.isNotEmpty()) {
             appendLine()
