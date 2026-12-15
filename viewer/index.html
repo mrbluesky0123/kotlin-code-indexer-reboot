@@ -35,6 +35,7 @@ button:focus-visible,input:focus-visible,.n:focus-visible{outline:3px solid var(
 main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,420px);min-height:0}
 #wrap{position:relative;min-height:0;overflow:hidden;touch-action:none;cursor:grab}
 #g{width:100%;height:100%;display:block;user-select:none}
+#vwinfo{position:absolute;left:12px;top:10px;right:12px;z-index:2;font-size:13px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;max-width:640px}
 #msg{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute)}
 aside{border-left:1px solid var(--line);overflow:auto;padding:18px 20px 40px}
 aside h2{font:600 24px/1.15 Outfit,sans-serif;margin:2px 0 4px;overflow-wrap:anywhere}
@@ -100,7 +101,7 @@ ul.l li span{color:var(--mute);flex:none}
 <div id="res"></div>
 </div>
 <main>
-<div id="wrap"><svg id="g" role="img" aria-label="서비스별 레인으로 나눈 함수 호출 그래프"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs><g id="vp"></g></svg><div id="msg">그래프 데이터를 불러오는 중…</div></div>
+<div id="wrap"><svg id="g" role="img" aria-label="서비스별 레인으로 나눈 함수 호출 그래프"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs><g id="vp"></g></svg><div id="vwinfo" hidden></div><div id="msg">그래프 데이터를 불러오는 중…</div></div>
 <aside id="side"><p class="kick">노드를 누르면 소스와 도달 가능한 오류코드가 여기 나옵니다.</p></aside>
 </main>
 <script>
@@ -117,6 +118,7 @@ const DS={
   note:'spring-petclinic-kotlin 원본(Kotlin 2.5.0 · Spring Boot 4) 을 그대로 빌드해 JDK 17 에서 인덱싱했습니다. 단순 getter/setter 는 걸러지고 로직이 있는 것만 남습니다.'}
 };
 DS.custom={files:[],lanes:[],start:null,note:''};
+const BIG=1500,UPCAP=150,DOWNCAP=450;let VW=null;
 const NW=224,NH=46,CW=290,RH=64,LH=34,LG=18;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -140,7 +142,8 @@ function build(key,graphs){
  }
  const fns=[...N.values()].filter(n=>n.type==='fn'),port=(d,k)=>fns.flatMap(n=>n.ports.filter(p=>p.dir===d&&p.kind===k).map(p=>({n,p})));
  const links=[],broken=[];
- for(const {n,p} of port('OUT','HTTP')){const IN=port('IN','HTTP'),same=i=>i.p.method===p.method||p.method==='ANY'||i.p.method==='ANY';
+ const IN_HTTP=port('IN','HTTP');
+ for(const {n,p} of port('OUT','HTTP')){const IN=IN_HTTP,same=i=>i.p.method===p.method||p.method==='ANY'||i.p.method==='ANY';
   let m=IN.find(i=>i.n.svc===p.targetService&&same(i)&&i.p.path===p.path),rule='EXACT';
   if(!m){const c=IN.filter(i=>i.n.svc!==n.svc&&same(i)&&p.path.endsWith(i.p.path)&&i.p.path.length>1).sort((a,b)=>b.p.path.length-a.p.path.length);if(c.length){m=c[0];rule='SUFFIX via '+(p.targetService||'?')}}
   if(m){addE(n.id,m.n.id,'http',p.method+' '+p.path+(rule==='EXACT'?'':' · '+rule),{rule});links.push('http')}else broken.push(p)}
@@ -154,19 +157,20 @@ function build(key,graphs){
    addE(id,n.id,'kafka',rule+(p.group?' · '+p.group:''),{rule,group:p.group});if(pr.length)links.push('kafka')}
  }
  for(const n of N.values()){if(n.type!=='fn')continue;const P=n.ports;n.role=P.some(p=>p.dir==='IN'&&p.kind==='HTTP')?'entry':P.some(p=>p.dir==='IN')?'listener':P.some(p=>p.dir==='OUT'&&p.kind==='HTTP')?'client':n.f&&n.f.declared===false?'inherit':'fn'}
- for(const n of N.values())if(n.type==='err'){const e=E.find(e=>e.t===n.id);n.svc=N.get(e.s).svc}
  for(const n of N.values())n.out=[],n.inn=[];
  for(const e of E){N.get(e.s).out.push(e);N.get(e.t).inn.push(e)}
- layout(N,DS[key].lanes.filter(l=>[...N.values()].some(n=>n.svc===l)));
- return {N,E,handlers,svcs,links,broken};
+ for(const n of N.values())if(n.type==='err'&&n.inn.length)n.svc=N.get(n.inn[0].s).svc;
+ const used=new Set();for(const n of N.values())used.add(n.svc);
+ return {N,E,handlers,svcs,links,broken,lanes:DS[key].lanes.filter(l=>used.has(l)),big:N.size>BIG};
 }
-function layout(N,lanes){
+function layout(N,VE,lanes){
  // 재귀 없이: (1) 명시적 스택 DFS 로 순환을 만드는 역방향 엣지만 골라 빼고 (2) 위상 순서로 깊이(최장 경로) 계산.
  // 회사 코드처럼 수천~수만 함수 + 재귀/상호호출이 있어도 콜 스택을 쓰지 않는다.
  const ids=[...N.keys()],idx=new Map(ids.map((k,i)=>[k,i])),n=ids.length;
- const outs=ids.map(k=>N.get(k).out.map(e=>idx.get(e.t)));
+ const outs=ids.map(()=>[]),innOf=new Map(ids.map(k=>[k,[]]));
+ for(const e of VE){outs[idx.get(e.s)].push(idx.get(e.t));innOf.get(e.t).push(e.s)}
  const color=new Uint8Array(n),back=new Set();  // 0 미방문, 1 스택 위, 2 완료
- const roots=[...ids.keys()].sort((a,b)=>(N.get(ids[a]).inn.length>0)-(N.get(ids[b]).inn.length>0));
+ const roots=[...ids.keys()].sort((a,b)=>(innOf.get(ids[a]).length>0)-(innOf.get(ids[b]).length>0));
  for(const r of roots){if(color[r])continue;const st=[[r,0]];color[r]=1;
   while(st.length){const top=st[st.length-1],[v,k]=top;
    if(k<outs[v].length){top[1]++;const w=outs[v][k];if(color[w]===1)back.add(v+'>'+w);else if(!color[w]){color[w]=1;st.push([w,0])}}
@@ -181,17 +185,33 @@ function layout(N,lanes){
  for(const l of lanes){let m=1;for(const [k,a] of grp)if(k.startsWith(l+'|')&&a.length>m)m=a.length;top[l]=y;hgt[l]=LH+m*RH;y+=hgt[l]+LG}
  for(let r=0;r<=maxR;r++)for(const l of lanes){
   const g=grp.get(l+'|'+r);if(!g)continue;
-  for(const v of g){let s=0,c=0;for(const e of v.inn){const p=N.get(e.s);if(p.y!=null){s+=p.y;c++}}v.b=c?s/c:v.id.length}
+  for(const v of g){let s=0,c=0;for(const k of innOf.get(v.id)){const p=N.get(k);if(p.y!=null){s+=p.y;c++}}v.b=c?s/c:v.id.length}
   g.sort((a,b)=>a.b-b.b||a.id.localeCompare(b.id)).forEach((v,i)=>{v.x=40+r*CW;v.y=top[l]+LH+i*RH})}
- N.lanes=lanes.map(l=>({l,y:top[l],h:hgt[l]}));N.W=80+(maxR+1)*CW;N.H=y;
+ return {lanes:lanes.map(l=>({l,y:top[l],h:hgt[l]})),W:80+(maxR+1)*CW,H:y};
 }
+// 뷰: 그릴 부분 그래프. 작은 그래프는 전체, 큰 그래프는 선택한 함수 주변만 (위로 진입점까지, 아래로 도달 범위)
+function makeView(ids){
+ const N=ids?new Map([...ids].map(k=>[k,G.N.get(k)])):G.N;
+ const E=ids?G.E.filter(e=>N.has(e.s)&&N.has(e.t)):G.E;
+ for(const n of N.values())n.x=n.y=null;
+ const used=new Set();for(const n of N.values())used.add(n.svc);
+ VW={N,E,...layout(N,E,G.lanes.filter(l=>used.has(l))),partial:!!ids};
+ const info=$('vwinfo');info.hidden=!ids;if(ids)info.textContent=`함수가 많아서(${G.N.size.toLocaleString()}개) 선택한 곳 주변 ${N.size}개만 그렸습니다. 검색이나 오른쪽 목록으로 옮겨 다니세요.`;
+}
+function around(id){
+ const S=new Set([id]);
+ for(const [dir,cap] of [['inn',UPCAP],['out',DOWNCAP]]){let c=0;const q=[id];
+  for(let i=0;i<q.length&&c<cap;i++)for(const e of G.N.get(q[i])[dir]){const nx=dir==='out'?e.t:e.s;if(S.has(nx))continue;S.add(nx);q.push(nx);if(++c>=cap)break}}
+ return S;
+}
+function refocus(id){makeView(around(id));draw();select(id,true)}
 const tops=n=>{if(n.type==='topic')return['Kafka topic',n.name];if(n.type==='err')return[n.ec?.code||sn(n.code.split('#')[0]),n.code.split('#')[1]];if(n.type==='tbl')return['테이블',n.name];
  let p=n.ports[0];const l1=n.role==='entry'?p.method+' '+p.path:n.role==='listener'?'@KafkaListener':n.role==='client'?(p=n.ports.find(q=>q.dir==='OUT'&&q.kind==='HTTP'),(p.client==='WEBCLIENT'?'WebClient → ':'Feign → ')+(p.targetService||'?')):sn(n.cls);
  return[l1,(n.role==='entry'||n.role==='listener'||n.role==='client'?sn(n.cls)+'.':'')+n.name+'()']};
 function draw(){
- const {N,E}=G;let s='';
- for(const L of N.lanes)s+=`<rect class="lanebg" x="0" y="${L.y}" width="${N.W}" height="${L.h}" rx="10"/><text class="lanet" x="14" y="${L.y+22}">${esc(L.l==='kafka'?'Kafka 토픽':L.l)}</text>`;
- for(const [i,e] of E.entries()){const a=N.get(e.s),b=N.get(e.t);const x1=a.x+NW,y1=a.y+NH/2,x2=b.x,y2=b.y+NH/2;let d;
+ const {N,E}=VW;let s='';
+ for(const L of VW.lanes)s+=`<rect class="lanebg" x="0" y="${L.y}" width="${VW.W}" height="${L.h}" rx="10"/><text class="lanet" x="14" y="${L.y+22}">${esc(L.l==='kafka'?'Kafka 토픽':L.l)}</text>`;
+ for(const e of E){const i=e.i,a=N.get(e.s),b=N.get(e.t);const x1=a.x+NW,y1=a.y+NH/2,x2=b.x,y2=b.y+NH/2;let d;
   if(x2>x1)d=`M${x1} ${y1}C${x1+60} ${y1} ${x2-60} ${y2} ${x2} ${y2}`;else d=`M${x1} ${y1}C${x1+70} ${y1+90} ${x2-70} ${y2+90} ${x2} ${y2}`;
   s+=`<path class="e ${e.type}" data-i="${i}" d="${d}" marker-end="url(#ar)"/>`;
   if(e.label&&e.type!=='call'){const mx=(x1+x2)/2,my=(y1+y2)/2-6;s+=`<text class="el" data-i="${i}" x="${mx}" y="${my}" text-anchor="middle">${esc(cut(e.label,34))}</text>`}}
@@ -201,13 +221,13 @@ function draw(){
  EL.n=new Map([...$('vp').querySelectorAll('.n')].map(g=>[g.dataset.id,g]));EL.e=[];for(const x of $('vp').querySelectorAll('[data-i]'))(EL.e[+x.dataset.i]||=[]).push(x);EL.lit=[];
 }
 const apply=()=>$('vp').setAttribute('transform',`translate(${T.x},${T.y}) scale(${T.k})`);
-function fit(){const w=$('wrap').clientWidth,hh=$('wrap').clientHeight;T.k=Math.min(w/G.N.W,hh/G.N.H,1.1)*.96;T.x=(w-G.N.W*T.k)/2;T.y=(hh-G.N.H*T.k)/2;apply()}
+function fit(){const w=$('wrap').clientWidth,hh=$('wrap').clientHeight;T.k=Math.min(w/VW.W,hh/VW.H,1.1)*.96;T.x=(w-VW.W*T.k)/2;T.y=(hh-VW.H*T.k)/2;apply()}
 function center(n){const w=$('wrap').clientWidth,hh=$('wrap').clientHeight;T.k=Math.max(T.k,.75);T.x=w/2-(n.x+NW/2)*T.k;T.y=hh/2-(n.y+NH/2)*T.k;apply()}
 function bfs(start,dir){const par=new Map([[start,null]]),q=[start];for(let qi=0;qi<q.length;qi++){const id=q[qi];for(const e of G.N.get(id)[dir]){const nx=dir==='out'?e.t:e.s;if(!par.has(nx)){par.set(nx,e);q.push(nx)}}}return par}
 const lbl=n=>n.type==='fn'?sn(n.cls)+'.'+n.name:tops(n).join(' ');
 function trail(par,id){const hops=[];let cur=id;while(par.get(cur)){const e=par.get(cur);hops.unshift(e);cur=e.s}return hops}
 function select(id,move){
- const n=G.N.get(id);if(!n)return;sel=id;
+ const n=G.N.get(id);if(!n)return;if(!VW.N.has(id)){refocus(id);return}sel=id;
  const down=bfs(id,'out'),up=bfs(id,'inn');
  // 노드 수만큼 DOM 을 돌지 않는다: 지난번에 켠 것만 끄고, 이번 경로에 든 것만 켠다
  for(const x of EL.lit)x.classList.remove('on','hot','sel');EL.lit=[];
@@ -218,6 +238,7 @@ function select(id,move){
  panel(n,down,up);if(move)center(n);
 }
 const go=id=>h('button',{class:'lnk',on:()=>select(id,true),text:lbl(G.N.get(id))});
+const capList=(arr,max,f)=>{const li=arr.slice(0,max).map(f);if(arr.length>max)li.push(h('li',null,h('span',{text:`외 ${arr.length-max}개`})));return h('ul',{class:'l'},li)};
 function hl(src){if(src.length>200000)return esc(src);try{return hl0(src)}catch(e){return esc(src)}}
 function hl0(src){const re=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"""[\s\S]*?"""|"[^"\\\n]*(?:\\.[^"\\\n]*)*"|@[A-Za-z_]\w*|\b(?:fun|val|var|class|interface|object|data|enum|open|abstract|override|private|protected|internal|return|if|else|when|for|while|throw|try|catch|is|in|as|null|true|false|this|suspend|companion|lateinit|by|init|constructor)\b)/g;
  let o='',l=0;for(const m of src.matchAll(re)){o+=esc(src.slice(l,m.index));const t=m[0];const c=t[0]==='/'?'c':t[0]==='"'?'s':t[0]==='@'?'a':'k';o+=`<span class="${c}">${esc(t)}</span>`;l=m.index+t.length}return o+esc(src.slice(l))}
@@ -233,6 +254,7 @@ function errCard(en,hops){
 function panel(n,down,up){
  const A=$('side');A.replaceChildren();A.scrollTop=0;
  const kind=n.type==='fn'?{entry:'HTTP 진입점',listener:'Kafka 리스너',client:'HTTP 클라이언트',inherit:'상속 메서드 (선언 없음)',fn:'함수'}[n.role]:{err:'오류코드',topic:'Kafka 토픽',tbl:'DB 테이블'}[n.type];
+ if(G.big)A.append(h('button',{class:'btn',on:()=>refocus(n.id),text:'이 함수 기준으로 다시 그리기'}));
  A.append(h('div',{class:'kick',text:(n.svc==='kafka'?'Kafka':n.svc)+' · '+kind}),h('h2',{text:n.type==='fn'?sn(n.cls)+'.'+n.name+'()':tops(n).join(' · ')}));
  if(n.type==='fn'){
   if(n.f?.file)A.append(h('div',{class:'file',text:n.f.file+(n.f.lines?':'+n.f.lines[0]+'–'+n.f.lines[1]:'')}));
@@ -243,13 +265,13 @@ function panel(n,down,up){
  if(n.type==='err'){const ec=n.ec;if(ec?.message)A.append(h('div',{class:'kdoc',text:ec.message}));A.append(h('div',{class:'file',text:n.code.replace('#','.')}))}
  if(n.type==='topic'){const pr=n.inn,co=n.out;A.append(h('h3',{text:'보내는 쪽'}),h('ul',{class:'l'},pr.map(e=>h('li',null,go(e.s),h('span',{text:e.label||'타입 미상'})))),h('h3',{text:'받는 쪽 · Linker 규칙'}),h('ul',{class:'l'},co.map(e=>h('li',null,go(e.t),h('span',{text:e.label})))))}
  const errs=[...down.keys()].filter(k=>k!==n.id&&G.N.get(k).type==='err');
- if(errs.length){A.append(h('h3',{text:`여기서 닿는 오류코드 ${errs.length}종`}));for(const k of errs)A.append(errCard(G.N.get(k),trail(down,k)))}
+ if(errs.length){A.append(h('h3',{text:`여기서 닿는 오류코드 ${errs.length}종`}));for(const k of errs.slice(0,40))A.append(errCard(G.N.get(k),trail(down,k)));if(errs.length>40)A.append(h('p',{class:'kick',text:`외 ${errs.length-40}종 (검색으로 오류코드를 직접 찾을 수 있습니다)`}))}
  if(n.type==='err'){A.append(h('h3',{text:'던지는 곳'}),h('ul',{class:'l'},n.inn.map(e=>h('li',null,go(e.s),h('span',{text:sn(e.exception)+(e.via==='helper'?' · 헬퍼':'')})))))}
  const entries=[...up.keys()].filter(k=>k!==n.id&&['entry','listener'].includes(G.N.get(k).role));
- if(entries.length){A.append(h('h3',{text:'이 지점에 닿는 진입점'}),h('ul',{class:'l'},entries.map(k=>{const m=G.N.get(k),p=m.ports.find(p=>p.dir==='IN');return h('li',null,go(k),h('span',{text:p.kind==='HTTP'?p.method+' '+p.path:p.topic?.value}))})))}
+ if(entries.length){A.append(h('h3',{text:`이 지점에 닿는 진입점 ${entries.length}개`}),capList(entries,100,k=>{const m=G.N.get(k),p=m.ports.find(p=>p.dir==='IN');return h('li',null,go(k),h('span',{text:p.kind==='HTTP'?p.method+' '+p.path:p.topic?.value}))}))}
  if(n.type==='fn'){
-  const cs=n.out.filter(e=>['call','async','event','http','kafka','impl'].includes(e.type));if(cs.length)A.append(h('h3',{text:'호출하는 것'}),h('ul',{class:'l'},cs.map(e=>h('li',null,go(e.t),h('span',{text:(e.type==='call'?'':e.type+' ')+(e.line?'L'+e.line:'')})))));
-  const cb=n.inn.filter(e=>e.type!=='kafka'||true);if(cb.length)A.append(h('h3',{text:'호출되는 곳'}),h('ul',{class:'l'},cb.map(e=>h('li',null,go(e.s),h('span',{text:e.type==='call'?(e.line?'L'+e.line:''):e.type})))));
+  const cs=n.out.filter(e=>['call','async','event','http','kafka','impl'].includes(e.type));if(cs.length)A.append(h('h3',{text:'호출하는 것'}),capList(cs,200,e=>h('li',null,go(e.t),h('span',{text:(e.type==='call'?'':e.type+' ')+(e.line?'L'+e.line:'')}))));
+  const cb=n.inn.filter(e=>e.type!=='kafka'||true);if(cb.length)A.append(h('h3',{text:`호출되는 곳 ${cb.length}곳`}),capList(cb,200,e=>h('li',null,go(e.s),h('span',{text:e.type==='call'?(e.line?'L'+e.line:''):e.type}))));
   if(n.f?.source){A.append(h('h3',{text:'소스'}),code(n.f.source,n.f.lines?.[0]||1))}else if(n.role==='inherit')A.append(h('p',{class:'kick',text:'Spring Data 등 라이브러리 메서드라 프로젝트 소스가 없습니다. 오너 타입이 리시버의 정적 타입이라 OrderRepository.save 와 UserRepository.save 가 따로 잡힙니다.'}))
  }
 }
@@ -265,7 +287,7 @@ async function load(key){
  if(!cache[key]){$('msg').style.display='grid';$('msg').textContent='그래프 데이터를 불러오는 중…';
   try{const gs=await Promise.all(DS[key].files.map(f=>(window.KCI_DATA?.[f]?Promise.resolve(window.KCI_DATA[f]):fetch('data/'+f+'.json').then(r=>{if(!r.ok)throw new Error(f+'.json '+r.status);return r.json()}))));cache[key]=build(key,gs)}
   catch(err){$('msg').textContent='샘플 데이터를 불러오지 못했습니다. 위의 "graph.json 열기" 로 파일을 여세요.';return}}
- G=cache[key];lastW=$('wrap').clientWidth;$('note').textContent=DS[key].note+(window.KCI_PROV&&key!=='custom'?' · '+window.KCI_PROV:'');draw();figs();$('ttl').textContent=title();fit();select(DS[key].start,false);if(T.k<.85){T.k=.95;const n=G.N.get(DS[key].start);T.x=16;T.y=$('wrap').clientHeight/2-(n.y+NH/2)*T.k;apply()}
+ G=cache[key];makeView(G.big?around(DS[key].start):null);lastW=$('wrap').clientWidth;$('note').textContent=DS[key].note+(window.KCI_PROV&&key!=='custom'?' · '+window.KCI_PROV:'');draw();figs();$('ttl').textContent=title();fit();select(DS[key].start,false);if(T.k<.85){T.k=.95;const n=G.N.get(DS[key].start);T.x=16;T.y=$('wrap').clientHeight/2-(n.y+NH/2)*T.k;apply()}
 }
 $('ds-msa').onclick=()=>load('msa');$('ds-custom').onclick=()=>load('custom');$('ds-kpay').onclick=()=>load('kpay');
 function loadGraphs(gs,note){const sv=gs.map(g=>g.service);DS.custom.lanes=[sv[0],...sv.slice(1),'kafka'].filter((v,i,a)=>a.indexOf(v)===i);DS.custom.lanes.splice(Math.min(2,DS.custom.lanes.length-1),0,DS.custom.lanes.pop());cache.custom=build('custom',gs);const ns=[...cache.custom.N.values()];DS.custom.start=(ns.find(n=>n.role==='entry')||ns.find(n=>n.role==='listener')||ns[0])?.id;DS.custom.note=gs.map(g=>`${g.service} · indexer ${g.indexerVersion} · ${g.indexedAt}`).join('  /  ')+' — '+note;$('ds-custom').hidden=false;load('custom')}
@@ -283,7 +305,8 @@ q.addEventListener('input',()=>{const t=q.value.trim().toLowerCase();if(!t||!G){
  res.replaceChildren(...hits.map(n=>h('button',{on:()=>{res.style.display='none';q.value='';select(n.id,true)},text:tops(n).join(' · ')})));res.style.display=hits.length?'block':'none'});
 q.addEventListener('keydown',ev=>{if(ev.key==='Enter'){res.querySelector('button')?.click()}if(ev.key==='Escape')res.style.display='none'});
 const ro=new ResizeObserver(()=>{const w=wrap.clientWidth;if(G&&Math.abs(w-lastW)>40){lastW=w;fit()}});ro.observe(wrap);
-// indexer.jar --html / view 로 만든 파일: 그 그래프만 보여준다
+// indexer.jar --html / view 로 만든 파일: 그 그래프만 보여준다 (데이터는 JSON 블록 → JSON.parse 가 JS 리터럴보다 훨씬 빠르다)
+{const el=document.getElementById('kci-data');if(el&&!window.KCI_GRAPHS){try{window.KCI_GRAPHS=JSON.parse(el.textContent)}catch(e){$('msg').textContent='내장 데이터를 읽지 못했습니다: '+e.message}}}
 if(Array.isArray(window.KCI_GRAPHS)&&window.KCI_GRAPHS.length){for(const k of ['msa','pet','kpay'])$('ds-'+k).hidden=true;$('ds-custom').textContent=window.KCI_GRAPHS.length+'개 서비스';loadGraphs(window.KCI_GRAPHS,window.KCI_PROV||'indexer 가 만든 파일입니다. 외부로 아무것도 보내지 않습니다.')}
 else load('msa');
 }

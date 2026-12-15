@@ -53,7 +53,7 @@ fun main(args: Array<String>) {
     val out = File(opts["out"] ?: "graph.json")
     jacksonObjectMapper().enable(SerializationFeature.INDENT_OUTPUT).writeValue(out, graph)
     opts["html"]?.let { h ->
-        File(h).writeText(ViewerHtml.render(listOf(out.readText()), "${service} 단독 그래프. 서비스 간 연결은 view 명령으로 여러 graph.json 을 합쳐 보세요."))
+        ViewerHtml.write(File(h), listOf(out), "${service} 단독 그래프. 서비스 간 연결은 view 명령으로 여러 graph.json 을 합쳐 보세요.")
         println("[indexer] 그래프 HTML → $h")
     }
     val report = File(opts["report"] ?: "index-report.md")
@@ -63,22 +63,27 @@ fun main(args: Array<String>) {
         "ports=${graph.ports.size} throws=${graph.throws.size} unresolved=${graph.unresolved.size} → ${out.path} (${System.currentTimeMillis() - started}ms)")
 }
 
+private const val VIEW_USAGE = "사용법: java -jar indexer.jar view [--out graph.html] [--no-source] a.json b.json ...\n  --no-source  함수 소스를 빼고 그래프만 (파일이 너무 클 때)"
+
 /** view: 여러 서비스의 graph.json 을 하나의 그래프 HTML 로 합친다. 서비스 간 HTTP/Kafka 연결이 여기서 보인다. */
 private fun view(args: List<String>) {
     var out = "graph.html"
+    var withSource = true
     val files = mutableListOf<File>()
     var i = 0
     while (i < args.size) {
         when (val a = args[i]) {
             "--out" -> { out = args.getOrNull(i + 1) ?: error("--out 뒤에 파일 이름"); i += 2; continue }
-            "-h", "--help" -> { println("사용법: java -jar indexer.jar view [--out graph.html] a.json b.json ..."); return }
+            "--no-source" -> { withSource = false; i++; continue }
+            "-h", "--help" -> { println(VIEW_USAGE); return }
             else -> files += File(a).also { require(it.isFile) { "파일 없음: $a" } }
         }
         i++
     }
-    if (files.isEmpty()) { System.err.println("사용법: java -jar indexer.jar view [--out graph.html] a.json b.json ..."); exitProcess(2) }
-    File(out).writeText(ViewerHtml.render(files.map { it.readText() }, "${files.size}개 graph.json 을 합친 그래프. 외부로 아무것도 보내지 않습니다."))
-    println("[indexer] ${files.size}개 서비스 → $out (브라우저로 여세요)")
+    if (files.isEmpty()) { System.err.println(VIEW_USAGE); exitProcess(2) }
+    val o = File(out)
+    ViewerHtml.write(o, files, "${files.size}개 graph.json 을 합친 그래프. 외부로 아무것도 보내지 않습니다.", withSource)
+    println("[indexer] ${files.size}개 서비스 → $out (${o.length() / 1024 / 1024}MB, 브라우저로 여세요)")
 }
 
 /** 인덱싱 실행 (CLI 와 테스트에서 공용). */
