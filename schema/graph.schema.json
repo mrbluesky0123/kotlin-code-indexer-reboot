@@ -1,0 +1,236 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kci/graph.schema.json",
+  "title": "kotlin-code-indexer graph.json v2",
+  "description": "레포(프로젝트) 하나 = 파일 하나. 모든 필드는 항상 존재하고, 값이 없으면 null. 노드(classes/functions/errorCodes/repositories)는 id 로 유일. 관계에는 applications(이 관계가 성립하는 앱 이름들)가 붙는다.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "project", "gitSha", "indexedAt", "indexerVersion", "applications", "classes", "functions", "calls", "overrides",
+               "errorCodes", "throws", "throwsException", "exceptionHandlers", "repositories", "entityAccess", "ports", "unresolved"],
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "project": { "type": "string", "description": "레포 이름 (--project, 기본 루트 디렉터리 이름)" },
+    "gitSha": { "type": ["string", "null"] },
+    "indexedAt": { "type": "string", "format": "date-time" },
+    "indexerVersion": { "type": "string" },
+    "applications": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/application" } },
+    "classes": { "type": "array", "items": { "$ref": "#/$defs/class" } },
+    "functions": { "type": "array", "items": { "$ref": "#/$defs/function" } },
+    "calls": { "type": "array", "items": { "$ref": "#/$defs/call" } },
+    "overrides": { "type": "array", "items": { "$ref": "#/$defs/override" } },
+    "errorCodes": { "type": "array", "items": { "$ref": "#/$defs/errorCode" } },
+    "throws": { "type": "array", "items": { "$ref": "#/$defs/throws" } },
+    "throwsException": { "type": "array", "items": { "$ref": "#/$defs/throwsException" } },
+    "exceptionHandlers": { "type": "array", "items": { "$ref": "#/$defs/exceptionHandler" } },
+    "repositories": { "type": "array", "items": { "$ref": "#/$defs/repository" } },
+    "entityAccess": { "type": "array", "items": { "$ref": "#/$defs/entityAccess" } },
+    "ports": { "type": "array", "items": { "$ref": "#/$defs/port" } },
+    "unresolved": { "type": "array", "items": { "$ref": "#/$defs/unresolved" } }
+  },
+  "$defs": {
+    "fnId": { "type": "string", "pattern": "^[^#]+#[^#(]+\\(.*\\)$", "description": "com.x.Foo#bar(long,java.lang.String)" },
+    "apps": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" }, "description": "이 관계가 성립하는 애플리케이션 이름 (applications[].name)" },
+    "strOrNull": { "type": ["string", "null"] },
+    "lines": { "type": ["array", "null"], "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "[시작줄, 끝줄]" },
+
+    "application": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "mainClass", "module", "modules"],
+      "properties": {
+        "name": { "type": "string", "description": "spring.application.name (없으면 모듈 디렉터리 이름). 다른 레포의 targetService 와 맞춰지는 이름" },
+        "mainClass": { "$ref": "#/$defs/strOrNull", "description": "@SpringBootApplication 클래스. 레포에 앱이 없어 전체를 한 앱으로 본 경우 null" },
+        "module": { "$ref": "#/$defs/strOrNull", "description": "앱 모듈 (레포 루트 기준 경로). 위와 같은 경우 null" },
+        "modules": { "type": "array", "items": { "type": "string" }, "description": "이 앱에 포함되는 레포 안 모듈 (자기 자신 + bootJar 에 든 형제 모듈)" }
+      }
+    },
+    "class": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "kind", "origin", "module", "annotations", "file", "lines", "source"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "enum": ["CONTROLLER", "CONTROLLER_ADVICE", "FEIGN_CLIENT", "REPOSITORY", "ENTITY", "KAFKA_LISTENER", "SERVICE", "COMPONENT", "ENUM", "INTERFACE", "EXCEPTION", "CLASS"] },
+        "origin": { "type": "string", "pattern": "^(project|lib:.+)$" },
+        "module": { "$ref": "#/$defs/strOrNull", "description": "origin=project 일 때 정의된 모듈, 아니면 null" },
+        "annotations": { "type": "array", "items": { "type": "string" } },
+        "file": { "$ref": "#/$defs/strOrNull", "description": "소스 파일 (레포 루트 기준). 소스를 못 찾았거나 --no-source 면 null" },
+        "lines": { "$ref": "#/$defs/lines" },
+        "source": { "$ref": "#/$defs/strOrNull" }
+      }
+    },
+    "function": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "classId", "name", "signature", "declared", "inheritedFrom", "origin", "module", "annotations", "suspend", "file", "lines", "kdoc", "source"],
+      "properties": {
+        "id": { "$ref": "#/$defs/fnId" },
+        "classId": { "type": "string" },
+        "name": { "type": "string" },
+        "signature": { "type": "string" },
+        "declared": { "type": "boolean", "description": "false = 호출만 되고 그 클래스에 선언되지 않은 함수 (상속받은 메서드, 외부 라이브러리 함수)" },
+        "inheritedFrom": { "$ref": "#/$defs/strOrNull", "description": "declared=false 이고 상위 타입에 선언된 경우 그 타입" },
+        "origin": { "type": "string", "pattern": "^(project|lib:.+|external)$" },
+        "module": { "$ref": "#/$defs/strOrNull" },
+        "annotations": { "type": "array", "items": { "type": "string" } },
+        "suspend": { "type": ["boolean", "null"], "description": "suspend 함수면 true, 아니면 null" },
+        "file": { "$ref": "#/$defs/strOrNull" },
+        "lines": { "$ref": "#/$defs/lines" },
+        "kdoc": { "$ref": "#/$defs/strOrNull" },
+        "source": { "$ref": "#/$defs/strOrNull" }
+      },
+      "if": { "properties": { "declared": { "const": false } } },
+      "then": { "properties": { "file": { "type": "null" }, "lines": { "type": "null" }, "source": { "type": "null" }, "kdoc": { "type": "null" } } }
+    },
+    "call": {
+      "type": "object", "additionalProperties": false,
+      "required": ["from", "to", "kind", "async", "line", "detail", "applications"],
+      "properties": {
+        "from": { "$ref": "#/$defs/fnId" },
+        "to": { "$ref": "#/$defs/fnId" },
+        "kind": { "enum": ["CALL", "INLINE", "SPRING_EVENT", "INTERCEPTOR", "FILTER", "ASPECT"] },
+        "async": { "type": "boolean" },
+        "line": { "type": ["integer", "null"], "description": "호출문이 있는 줄. INTERCEPTOR/FILTER/ASPECT 는 코드에 호출문이 없으므로 항상 null" },
+        "detail": { "type": ["object", "null"] },
+        "applications": { "$ref": "#/$defs/apps" }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "enum": ["CALL", "INLINE"] } } },
+          "then": { "properties": { "detail": { "type": "null" } } } },
+        { "if": { "properties": { "kind": { "const": "SPRING_EVENT" } } },
+          "then": { "properties": { "detail": { "type": "object", "required": ["eventType", "phase"] } } } },
+        { "if": { "properties": { "kind": { "enum": ["INTERCEPTOR", "FILTER"] } } },
+          "then": { "properties": { "line": { "type": "null" }, "detail": { "type": "object", "required": ["component", "phase", "pattern"] } } } },
+        { "if": { "properties": { "kind": { "const": "ASPECT" } } },
+          "then": { "properties": { "line": { "type": "null" }, "detail": { "type": "object", "required": ["component", "advice", "pointcut"] } } } }
+      ]
+    },
+    "override": {
+      "type": "object", "additionalProperties": false,
+      "required": ["iface", "impl", "primary", "qualifier", "applications"],
+      "properties": {
+        "iface": { "$ref": "#/$defs/fnId" }, "impl": { "$ref": "#/$defs/fnId" },
+        "primary": { "type": "boolean" }, "qualifier": { "$ref": "#/$defs/strOrNull" },
+        "applications": { "$ref": "#/$defs/apps" }
+      }
+    },
+    "errorCode": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "enumClass", "name", "code", "message", "fields"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[^#]+#[A-Za-z_][A-Za-z0-9_]*$" },
+        "enumClass": { "type": "string" }, "name": { "type": "string" },
+        "code": { "$ref": "#/$defs/strOrNull" }, "message": { "$ref": "#/$defs/strOrNull" },
+        "fields": { "type": "object", "description": "enum 생성자 인자 전체 (필드명 → 값)" }
+      }
+    },
+    "throws": {
+      "type": "object", "additionalProperties": false,
+      "required": ["from", "errorCode", "via", "exception", "line", "viaFunction", "applications"],
+      "properties": {
+        "from": { "$ref": "#/$defs/fnId" },
+        "errorCode": { "type": "string" },
+        "via": { "enum": ["direct", "helper"] },
+        "exception": { "$ref": "#/$defs/strOrNull", "description": "via=direct 일 때 생성한 예외 타입, helper 면 null" },
+        "line": { "type": ["integer", "null"] },
+        "viaFunction": { "$ref": "#/$defs/strOrNull", "description": "via=helper 일 때 거친 헬퍼 함수, direct 면 null" },
+        "applications": { "$ref": "#/$defs/apps" }
+      },
+      "allOf": [
+        { "if": { "properties": { "via": { "const": "helper" } } }, "then": { "properties": { "viaFunction": { "type": "string" } } } },
+        { "if": { "properties": { "via": { "const": "direct" } } }, "then": { "properties": { "viaFunction": { "type": "null" }, "exception": { "type": "string" } } } }
+      ]
+    },
+    "throwsException": {
+      "type": "object", "additionalProperties": false,
+      "required": ["from", "exception", "line", "applications"],
+      "properties": { "from": { "$ref": "#/$defs/fnId" }, "exception": { "type": "string" }, "line": { "type": ["integer", "null"] }, "applications": { "$ref": "#/$defs/apps" } }
+    },
+    "exceptionHandler": {
+      "type": "object", "additionalProperties": false,
+      "required": ["fn", "exceptions", "mode", "errorCodes", "applications"],
+      "properties": {
+        "fn": { "$ref": "#/$defs/fnId" },
+        "exceptions": { "type": "array", "items": { "type": "string" } },
+        "mode": { "enum": ["PASS_THROUGH", "FIXED", "UNKNOWN"] },
+        "errorCodes": { "type": "array", "items": { "type": "string" } },
+        "applications": { "$ref": "#/$defs/apps" }
+      }
+    },
+    "repository": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "entity", "table"],
+      "properties": { "id": { "type": "string" }, "entity": { "$ref": "#/$defs/strOrNull" }, "table": { "$ref": "#/$defs/strOrNull" } }
+    },
+    "entityAccess": {
+      "type": "object", "additionalProperties": false,
+      "required": ["from", "via", "repository", "entity", "mode", "method", "applications"],
+      "properties": {
+        "from": { "$ref": "#/$defs/fnId" },
+        "via": { "enum": ["SPRING_DATA", "QUERYDSL"] },
+        "repository": { "$ref": "#/$defs/strOrNull", "description": "via=SPRING_DATA 면 리포지토리 인터페이스, QUERYDSL 이면 null" },
+        "entity": { "$ref": "#/$defs/strOrNull" },
+        "mode": { "enum": ["READ", "WRITE"] },
+        "method": { "$ref": "#/$defs/strOrNull", "description": "SPRING_DATA: 리포지토리 메서드 이름. QUERYDSL: WRITE 로 판정한 메서드(update/delete/insert), READ 면 null" },
+        "applications": { "$ref": "#/$defs/apps" }
+      },
+      "allOf": [
+        { "if": { "properties": { "via": { "const": "SPRING_DATA" } } }, "then": { "properties": { "repository": { "type": "string" }, "method": { "type": "string" } } } },
+        { "if": { "properties": { "via": { "const": "QUERYDSL" } } }, "then": { "properties": { "repository": { "type": "null" } } } }
+      ]
+    },
+    "topic": {
+      "type": "object", "additionalProperties": false,
+      "required": ["value", "raw", "pattern"],
+      "properties": { "value": { "$ref": "#/$defs/strOrNull", "description": "설정값까지 해석한 토픽. 못 풀면 null" }, "raw": { "type": "string" }, "pattern": { "type": "boolean" } }
+    },
+    "messageType": {
+      "type": "object", "additionalProperties": false,
+      "required": ["fqn", "simpleName", "fields"],
+      "properties": { "fqn": { "type": "string" }, "simpleName": { "type": "string" }, "fields": { "type": ["array", "null"], "items": { "type": "string" } } }
+    },
+    "port": {
+      "type": "object", "additionalProperties": false,
+      "required": ["dir", "kind", "fn", "method", "path", "rawPath", "targetService", "targetUrl", "client", "topic", "messageType", "group",
+                   "schedule", "viaFunction", "line", "confidence", "applications"],
+      "properties": {
+        "dir": { "enum": ["IN", "OUT"] },
+        "kind": { "enum": ["HTTP", "KAFKA", "SCHEDULED"] },
+        "fn": { "$ref": "#/$defs/fnId" },
+        "method": { "$ref": "#/$defs/strOrNull", "description": "HTTP: GET/POST/.../ANY" },
+        "path": { "$ref": "#/$defs/strOrNull", "description": "HTTP: 정규화 경로. 경로 변수는 {*}" },
+        "rawPath": { "$ref": "#/$defs/strOrNull" },
+        "targetService": { "$ref": "#/$defs/strOrNull", "description": "HTTP OUT: 대상 앱 이름" },
+        "targetUrl": { "$ref": "#/$defs/strOrNull" },
+        "client": { "enum": ["FEIGN", "WEBCLIENT", null] },
+        "topic": { "oneOf": [{ "$ref": "#/$defs/topic" }, { "type": "null" }] },
+        "messageType": { "oneOf": [{ "$ref": "#/$defs/messageType" }, { "type": "null" }] },
+        "group": { "$ref": "#/$defs/strOrNull" },
+        "schedule": { "$ref": "#/$defs/strOrNull", "description": "SCHEDULED: cron:... | fixedDelay:... | fixedRate:..." },
+        "viaFunction": { "$ref": "#/$defs/strOrNull", "description": "래퍼 함수를 거쳐 나가는 OUT 의 래퍼" },
+        "line": { "type": ["integer", "null"] },
+        "confidence": { "enum": ["EXACT", "PARTIAL", "UNRESOLVED"] },
+        "applications": { "$ref": "#/$defs/apps" }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "HTTP" } } },
+          "then": { "properties": { "method": { "type": "string" }, "path": { "type": "string" }, "topic": { "type": "null" }, "messageType": { "type": "null" }, "group": { "type": "null" }, "schedule": { "type": "null" } } } },
+        { "if": { "properties": { "kind": { "const": "HTTP" }, "dir": { "const": "IN" } } },
+          "then": { "properties": { "targetService": { "type": "null" }, "targetUrl": { "type": "null" }, "client": { "type": "null" } } } },
+        { "if": { "properties": { "kind": { "const": "HTTP" }, "dir": { "const": "OUT" } } },
+          "then": { "properties": { "client": { "enum": ["FEIGN", "WEBCLIENT"] } } } },
+        { "if": { "properties": { "kind": { "const": "KAFKA" } } },
+          "then": { "properties": { "topic": { "$ref": "#/$defs/topic" }, "method": { "type": "null" }, "path": { "type": "null" }, "rawPath": { "type": "null" }, "targetService": { "type": "null" }, "targetUrl": { "type": "null" }, "client": { "type": "null" }, "schedule": { "type": "null" } } } },
+        { "if": { "properties": { "kind": { "const": "SCHEDULED" } } },
+          "then": { "properties": { "dir": { "const": "IN" }, "schedule": { "type": "string" }, "method": { "type": "null" }, "path": { "type": "null" }, "rawPath": { "type": "null" }, "targetService": { "type": "null" }, "targetUrl": { "type": "null" }, "client": { "type": "null" }, "topic": { "type": "null" }, "messageType": { "type": "null" }, "group": { "type": "null" } } } }
+      ]
+    },
+    "unresolved": {
+      "type": "object", "additionalProperties": false,
+      "required": ["fn", "kind", "raw", "reason", "applications"],
+      "properties": {
+        "fn": { "$ref": "#/$defs/strOrNull" },
+        "kind": { "type": "string", "description": "FEIGN_NAME | KAFKA_TOPIC | HTTP_PATH | INTERCEPTOR | INTERCEPTOR_PATTERN | FILTER_PATTERN | POINTCUT ..." },
+        "raw": { "type": "string" }, "reason": { "type": "string" },
+        "applications": { "$ref": "#/$defs/apps" }
+      }
+    }
+  }
+}

@@ -37,7 +37,8 @@ java -jar indexer.jar --base-package com.company [--project-root .] [--service �
 ```
 
 - `--project-root` 아래의 **모든 서브모듈** `build/classes/kotlin/main` 을 찾는다.
-- 서비스 이름은 `spring.application.name` 에서 읽는다 (Feign `name` 과 맞물리는 키).
+- **레포 하나 = graph.json 하나.** 레포 안에서 `@SpringBootApplication` 이 있는 모듈마다 앱 하나로 따로 분석(자기 모듈 + 그 앱 bootJar 에 든 형제 모듈, 자기 `application*.yml` 만)한 뒤 한 파일로 합친다. 그래서 레포 루트에서 bootJar 까지 빌드하고 `--project-root` 를 레포 루트로 준다.
+- 앱 이름은 그 앱 모듈의 `spring.application.name` 에서 읽는다 (Feign `name` 과 맞물리는 키). 없으면 모듈 디렉터리 이름.
 - `build/libs` 의 bootJar 에서 `BOOT-INF/lib` 의 **사내 공통 jar**(base-package 로 시작하는 클래스를 가진 jar)도 분석한다.
 - 공통 모듈 소스가 서비스 밖에 있으면 `--extra-source` 로 넘기면 그 함수들에도 소스가 붙는다.
 
@@ -49,10 +50,10 @@ JDK 17 이상만 있으면 된다. 결과물은 전부 로컬 파일이고 어�
 # 1) 대상 서비스 빌드 (클래스 파일이 있어야 한다. bootJar 까지 하면 사내 공통 jar 도 분석)
 ./gradlew bootJar -x test
 
-# 2) 서비스마다 인덱싱 + 그 서비스만 그린 HTML
-java -jar indexer.jar --project-root order-service --base-package com.company --out order.json --html order.html
+# 2) 레포마다 인덱싱 (레포 루트에서. 안의 api/admin/batch 앱이 한 파일에 들어간다) + 그 레포만 그린 HTML
+java -jar indexer.jar --project-root . --base-package com.company --out order.json --html order.html
 
-# 3) 여러 서비스를 합쳐서 서비스 간 HTTP/Kafka 연결까지 보기
+# 3) 여러 레포를 합쳐서 레포 간 HTTP/Kafka 연결까지 보기
 java -jar indexer.jar view --out all.html order.json payment.json point.json
 ```
 
@@ -60,6 +61,31 @@ java -jar indexer.jar view --out all.html order.json payment.json point.json
 
 함수 수와 상관없이 전체를 그린다 (4.8만 함수 기준 첫 화면 15초 안팎, 클릭 시 경로 강조는 경로가 길수록 느려짐).
 HTML 이 너무 크면 `view --no-source` 로 함수 소스를 빼고 만든다 (약 절반 크기).
+
+## 출력 형식 (graph.json v2)
+
+정식 규칙은 [`schema/graph.schema.json`](schema/graph.schema.json) (JSON Schema 2020-12). 골든 테스트가 모든 출력을 이 스키마로 검증한다.
+
+- **모든 필드는 항상 나온다.** 값이 없으면 `null` 이다 (필드를 빼지 않는다). 목록이 비면 `[]`.
+- **노드는 id 로 하나.** `classes` · `functions` · `errorCodes` · `repositories`. 여러 앱이 같은 공통 모듈 함수를 쓰면 노드는 하나고, Neo4j 에서도 `id` 로 MERGE 한다.
+- **관계에는 `applications`** (이 관계가 성립하는 앱 이름 목록). 구현체·인터셉터·AOP·설정값이 앱마다 다를 수 있어서다.
+  특정 앱 기준 경로를 볼 때는 경로의 모든 관계가 그 앱을 포함하는지로 거른다.
+- 함수 id: `com.company.order.app.OrderService#place(long,long,int)` (suspend 의 Continuation 은 뺀다).
+
+| 목록 | 한 줄 | `kind` 별로 값이 있는 필드 (나머지는 `null`) |
+|---|---|---|
+| `applications` | `@SpringBootApplication` 하나 | `mainClass`·`module` 은 레포에 앱이 없어 전체를 한 앱으로 봤을 때만 `null` |
+| `classes` / `functions` | 노드 | `module` 은 `origin=project` 일 때만. `file`·`lines`·`source`·`kdoc` 은 소스를 찾았을 때만 (`declared=false` 면 항상 `null`). `suspend` 는 suspend 일 때만 `true` |
+| `calls` | 함수 → 함수 | `CALL`·`INLINE`: `detail=null` / `SPRING_EVENT`: `detail{eventType,phase}` / `INTERCEPTOR`·`FILTER`: `line=null`, `detail{component,phase,pattern}` / `ASPECT`: `line=null`, `detail{component,advice,pointcut}` |
+| `overrides` | 인터페이스 함수 → 구현 함수 | `qualifier` 는 `@Qualifier` 가 있을 때만 |
+| `throws` | 함수 → 오류코드 | `via=direct`: `exception` 있음, `viaFunction=null` / `via=helper`: `viaFunction` 있음, `exception=null` |
+| `throwsException` | 함수 → 예외 타입 | `line` 은 줄 정보가 있을 때만 |
+| `exceptionHandlers` | `@ExceptionHandler` 함수 | |
+| `entityAccess` | 함수 → 엔티티 | `via=SPRING_DATA`: `repository`·`method` 있음 / `via=QUERYDSL`: `repository=null`, `method` 는 WRITE 판정 메서드(update/delete/insert) |
+| `ports` | 출입구 | `HTTP`: `method`·`path`·`rawPath` (OUT 이면 `targetService`·`targetUrl`·`client`) / `KAFKA`: `topic`·`messageType`·`group` / `SCHEDULED`(IN 만): `schedule`. `viaFunction` 은 래퍼를 거친 OUT 만, `line` 은 OUT 만 |
+| `unresolved` | 인덱서가 못 푼 것 | `fn` 은 위치를 알 때만 |
+
+v1(서비스 하나 = 파일 하나, `service` 필드) 파일도 뷰어는 계속 읽는다.
 
 ## 무엇을 뽑나
 
@@ -86,8 +112,8 @@ HTML 이 너무 크면 `view --no-source` 로 함수 소스를 빼고 만든다 
 ## 서버 Linker 매칭 규칙 (기존 서버에 구현할 부분)
 
 ```
-HTTP : OUT(targetService, method, path)  ==  IN(service, method, path)       → EXACT
-       targetService 가 서비스가 아니면(게이트웨이 등) OUT.path 가 IN.path 로 끝나는 것 → SUFFIX
+HTTP : OUT(targetService, method, path)  ==  IN(applications ∋ targetService, method, path)  → EXACT
+       targetService 가 앱 이름이 아니면(게이트웨이 등) OUT.path 가 IN.path 로 끝나는 것   → SUFFIX
 KAFKA: 토픽 일치 + messageType.simpleName 일치                              → TYPE_NAME
        토픽 일치 + messageType.fields 일치                                   → TYPE_SHAPE
        토픽 일치 (그 토픽의 메시지 타입이 하나뿐)                              → TOPIC_ONLY

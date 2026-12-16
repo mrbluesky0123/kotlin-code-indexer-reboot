@@ -3,7 +3,12 @@ package kci
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import kci.analysis.Indexer
-import kci.input.Inputs
+import kci.input.AppSpec
+import kci.input.Config
+import kci.input.ProjectScanner
+import kci.analysis.toFqn
+import kci.output.ApplicationOut
+import kci.output.GraphMerger
 import kci.output.Graph
 import kci.scan.ClassRepo
 import kci.source.SourceMapper
@@ -18,10 +23,13 @@ Kotlin 호출 그래프 인덱서 — 컴파일된 .class 를 읽어 graph.json 
   java -jar indexer.jar view [--out graph.html] a.json b.json ...   (여러 서비스 합쳐 보기)
 
 옵션:
-  --project-root <dir>     서비스 레포 루트 (기본: 현재 디렉터리). 모든 서브모듈의 build/classes/kotlin/main 을 찾는다.
+  --project-root <dir>     레포 루트 (기본: 현재 디렉터리). 모든 서브모듈의 build/classes/kotlin/main 을 찾고,
+                           @SpringBootApplication 이 있는 모듈마다 앱 하나로 분석해 한 파일로 합친다.
+  --project <name>         프로젝트(레포) 이름 (기본: 루트 디렉터리 이름)
   --base-package <pkg>     사내 패키지 접두어. 여러 개면 콤마로 구분. (필수)
-  --service <name>         서비스 이름 (기본: spring.application.name → 디렉터리 이름)
-  --boot-jar <file>        bootJar 경로 (기본: build/libs 에서 자동 탐색). 사내 공통 jar 스캔에 쓴다.
+  --service <name>         앱 이름 (앱이 하나일 때만. 기본: 그 앱의 spring.application.name → 모듈 디렉터리 이름)
+  --boot-jar <file>        bootJar 경로 (앱이 하나일 때만. 기본: 앱 모듈의 build/libs 에서 자동 탐색).
+                           사내 공통 jar 스캔과, 앱이 쓰는 형제 모듈 판정에 쓴다.
   --git-sha <sha>          (기본: CI_COMMIT_SHA 환경변수)
   --out <file>             출력 파일 (기본: graph.json)
   --report <file>          리포트 파일 (기본: index-report.md)
@@ -41,25 +49,25 @@ fun main(args: Array<String>) {
     val basePackages = opts.getValue("base-package").split(',').map { it.trim().replace('.', '/') + "/" }
     val started = System.currentTimeMillis()
 
-    val (graph, inputs) = try {
-        runIndex(root, basePackages, opts["service"], withSource = "no-source" !in opts,
+    val (graph, info) = try {
+        runIndex(root, basePackages, opts["service"], withSource = "no-source" !in opts, project = opts["project"],
             bootJar = opts["boot-jar"]?.let { File(it) }, gitSha = opts["git-sha"] ?: System.getenv("CI_COMMIT_SHA"),
             extraSources = opts["extra-source"]?.split(',')?.map { File(it.trim()).absoluteFile.normalize() }.orEmpty())
     } catch (e: IllegalStateException) {
         System.err.println("[indexer] ${e.message}"); exitProcess(1)
     }
-    val service = graph.service
+    val service = graph.project
 
     val out = File(opts["out"] ?: "graph.json")
-    jacksonObjectMapper().enable(SerializationFeature.INDENT_OUTPUT).writeValue(out, graph)
+    jacksonObjectMapper().enable(SerializationFeature.INDENT_OUTPUT).writeValue(out, graph)   // null 도 그대로 출력 (스키마 v2)
     opts["html"]?.let { h ->
-        ViewerHtml.write(File(h), listOf(out), "${service} 단독 그래프. 서비스 간 연결은 view 명령으로 여러 graph.json 을 합쳐 보세요.")
+        ViewerHtml.write(File(h), listOf(out), "${service} 그래프 (앱 ${graph.applications.joinToString { it.name }}). 다른 레포와의 연결은 view 명령으로 여러 graph.json 을 합쳐 보세요.")
         println("[indexer] 그래프 HTML → $h")
     }
     val report = File(opts["report"] ?: "index-report.md")
-    report.writeText(Report.render(graph, inputs, System.currentTimeMillis() - started))
+    report.writeText(Report.render(graph, info, System.currentTimeMillis() - started))
 
-    println("[indexer] $service: classes=${graph.classes.size} functions=${graph.functions.size} calls=${graph.calls.size} " +
+    println("[indexer] $service (앱 ${graph.applications.joinToString { it.name }}): classes=${graph.classes.size} functions=${graph.functions.size} calls=${graph.calls.size} " +
         "ports=${graph.ports.size} throws=${graph.throws.size} unresolved=${graph.unresolved.size} → ${out.path} (${System.currentTimeMillis() - started}ms)")
 }
 
@@ -86,10 +94,14 @@ private fun view(args: List<String>) {
     println("[indexer] ${files.size}개 서비스 → $out (${o.length() / 1024 / 1024}MB, 브라우저로 여세요)")
 }
 
-/** 인덱싱 실행 (CLI 와 테스트에서 공용). */
-/** 마지막 runIndex 에서 버린 (출발점이 함수가 아닌) 기록 수. 리포트용. */
-var lastDropped = 0
+/** 앱 하나의 분석 입력/결과 요약 (리포트용). */
+data class AppRun(val app: ApplicationOut, val spec: AppSpec, val classDirs: Int, val bootJars: Int, val sourceRoots: Int, val dropped: Int)
+data class RunInfo(val apps: List<AppRun>)
 
+/**
+ * 인덱싱 실행 (CLI 와 테스트에서 공용).
+ * 레포 안의 @SpringBootApplication 마다 따로 분석(자기 모듈 + bootJar 에 든 형제 모듈, 자기 설정 파일만)한 뒤 하나로 합친다.
+ */
 fun runIndex(
     root: File,
     basePackages: List<String>,
@@ -98,18 +110,30 @@ fun runIndex(
     bootJar: File? = null,
     gitSha: String? = null,
     extraSources: List<File> = emptyList(),
-): Pair<Graph, Inputs> {
-    val inputs = Inputs.discover(root, listOfNotNull(bootJar))
-    check(inputs.classDirs.isNotEmpty()) { "build/classes/kotlin/main 을 찾지 못했습니다. 먼저 ./gradlew classes (또는 bootJar) 를 실행하세요. root=$root" }
-    val repo = ClassRepo(basePackages)
-    inputs.classDirs.forEach { repo.loadProjectDir(it) }
-    inputs.bootJars.forEach { runCatching { repo.loadBootJar(it) }.onFailure { e -> System.err.println("[indexer] bootJar 읽기 실패 ${it.name}: ${e.message}") } }
-    val svc = service ?: inputs.config["spring.application.name"] ?: root.name
-    val sources = if (withSource) SourceMapper(root, inputs.sourceRoots + extraSources.filter { it.isDirectory }) else null
-    val indexer = Indexer(repo, inputs.config, sources, svc, gitSha, INDEXER_VERSION)
-    val graph = indexer.run()
-    lastDropped = indexer.droppedNonFunction
-    return graph to inputs
+    project: String? = null,
+): Pair<Graph, RunInfo> {
+    val specs = ProjectScanner.apps(root, listOfNotNull(bootJar))
+    check(specs.any { s -> s.modules.isNotEmpty() }) { "build/classes/kotlin/main 을 찾지 못했습니다. 먼저 ./gradlew bootJar 를 실행하세요. root=$root" }
+    val runs = mutableListOf<AppRun>()
+    val graphs = mutableListOf<Graph>()
+    for (spec in specs) {
+        val repo = ClassRepo(basePackages)
+        spec.modules.forEach { m -> m.classDirs.forEach { repo.loadProjectDir(it, m.name) } }
+        spec.modules.forEach { m -> m.generatedClassDirs.forEach { repo.loadHeaderDir(it) } }
+        spec.bootJars.forEach { runCatching { repo.loadBootJar(it) }.onFailure { e -> System.err.println("[indexer] bootJar 읽기 실패 ${it.name}: ${e.message}") } }
+        val config = Config.load(spec.modules.flatMap { it.resources })   // 앱 모듈 설정이 먼저(우선)
+        val name = (if (specs.size == 1) service else null) ?: config["spring.application.name"]?.let { config.resolve(it) ?: it }
+            ?: spec.module?.simpleName ?: root.name
+        val srcRoots = spec.modules.flatMap { it.sourceRoots } + extraSources.filter { it.isDirectory }
+        val sources = if (withSource) SourceMapper(root, srcRoots) else null
+        val indexer = Indexer(repo, config, sources, name, gitSha, INDEXER_VERSION)
+        graphs += indexer.run()
+        val app = ApplicationOut(name, spec.mainClass?.toFqn(), spec.module?.name, spec.modules.map { it.name })
+        runs += AppRun(app, spec, spec.modules.sumOf { it.classDirs.size }, spec.bootJars.size, srcRoots.size, indexer.droppedNonFunction)
+    }
+    check(runs.map { it.app.name }.toSet().size == runs.size) { "앱 이름이 겹칩니다: ${runs.map { it.app.name }}. 각 앱 모듈의 spring.application.name 을 확인하세요." }
+    val graph = GraphMerger.merge(project ?: root.name, gitSha, java.time.Instant.now().toString(), INDEXER_VERSION, runs.map { it.app }, graphs)
+    return graph to RunInfo(runs)
 }
 
 private fun parseArgs(args: Array<String>): Map<String, String> {
@@ -128,28 +152,49 @@ private fun parseArgs(args: Array<String>): Map<String, String> {
 }
 
 object Report {
-    fun render(g: Graph, inputs: Inputs, ms: Long): String = buildString {
-        appendLine("# 인덱싱 리포트: ${g.service}")
+    fun render(g: Graph, info: RunInfo, ms: Long): String = buildString {
+        appendLine("# 인덱싱 리포트: ${g.project}")
         appendLine()
-        appendLine("- 소요 시간: ${ms}ms, 인덱서 ${g.indexerVersion}, gitSha ${g.gitSha ?: "-"}")
-        appendLine("- 입력: classes 디렉터리 ${inputs.classDirs.size}개, bootJar ${inputs.bootJars.size}개, 소스 루트 ${inputs.sourceRoots.size}개")
+        appendLine("- 소요 시간: ${ms}ms, 인덱서 ${g.indexerVersion}, gitSha ${g.gitSha ?: "-"}, 스키마 v${g.schemaVersion}")
+        appendLine()
+        appendLine("## 애플리케이션 ${info.apps.size}개")
+        appendLine()
+        appendLine("| 앱 | 메인 클래스 | 포함 모듈 | 입력 (classes/bootJar/소스) | 진입점 HTTP/Kafka/@Scheduled | 제외한 생성자 등 기록 |")
+        appendLine("|---|---|---|---|---|---|")
+        for (r in info.apps) {
+            val a = r.app.name
+            fun cnt(k: String) = g.ports.count { it.dir == "IN" && it.kind == k && a in it.applications }
+            appendLine("| $a | ${r.app.mainClass ?: "(못 찾음: 레포 전체를 한 앱으로)"} | ${r.app.modules.joinToString(", ")} | ${r.classDirs}/${r.bootJars}/${r.sourceRoots} | ${cnt("HTTP")}/${cnt("KAFKA")}/${cnt("SCHEDULED")} | ${r.dropped} |")
+        }
+        info.apps.mapNotNull { r -> r.spec.note?.let { "- ${r.app.name}: $it" } }.takeIf { it.isNotEmpty() }?.let { notes ->
+            appendLine(); notes.forEach { appendLine(it) }
+        }
+        appendLine()
+        appendLine("## 전체")
         appendLine()
         appendLine("| 항목 | 개수 |")
         appendLine("|---|---|")
         appendLine("| 클래스 | ${g.classes.size} |")
-        appendLine("| 함수 | ${g.functions.size} (소스 매핑 ${g.functions.count { it.source != null }}) |")
+        appendLine("| 함수 | ${g.functions.size} (소스 매핑 ${g.functions.count { it.source != null }}, 여러 앱이 공유 ${shared(g)}) |")
         appendLine("| 호출 엣지 | ${g.calls.size} (비동기 ${g.calls.count { it.async }}) |")
         appendLine("| 오류코드 THROWS | ${g.throws.size} |")
         appendLine("| HTTP 포트 IN/OUT | ${g.ports.count { it.kind == "HTTP" && it.dir == "IN" }} / ${g.ports.count { it.kind == "HTTP" && it.dir == "OUT" }} |")
         appendLine("| Kafka 포트 IN/OUT | ${g.ports.count { it.kind == "KAFKA" && it.dir == "IN" }} / ${g.ports.count { it.kind == "KAFKA" && it.dir == "OUT" }} |")
         appendLine("| @Scheduled 진입점 | ${g.ports.count { it.kind == "SCHEDULED" }} |")
         appendLine("| 인터셉터 / 필터 / Aspect 엣지 | ${g.calls.count { it.kind == "INTERCEPTOR" }} / ${g.calls.count { it.kind == "FILTER" }} / ${g.calls.count { it.kind == "ASPECT" }} |")
-        appendLine("| 생성자 등 함수 밖에서 나가 제외한 호출·throw | $lastDropped |")
+        appendLine("| 엔티티 접근 (Spring Data / QueryDSL) | ${g.entityAccess.count { it.via == "SPRING_DATA" }} / ${g.entityAccess.count { it.via == "QUERYDSL" }} |")
         appendLine("| 미해결 | ${g.unresolved.size} |")
         if (g.unresolved.isNotEmpty()) {
             appendLine()
             appendLine("## 미해결 항목 (수동 보완 필요)")
-            g.unresolved.forEach { appendLine("- `${it.kind}` ${it.fn ?: ""}: `${it.raw}` — ${it.reason}") }
+            g.unresolved.forEach { appendLine("- [${it.applications.joinToString()}] `${it.kind}` ${it.fn ?: ""}: `${it.raw}` — ${it.reason}") }
         }
+    }
+
+    /** 2개 이상 앱의 관계에 등장하는 함수 수 */
+    private fun shared(g: Graph): Int {
+        val apps = HashMap<String, MutableSet<String>>()
+        for (c in g.calls) for (id in listOf(c.from, c.to)) apps.getOrPut(id) { HashSet() } += c.applications
+        return apps.count { it.value.size > 1 }
     }
 }

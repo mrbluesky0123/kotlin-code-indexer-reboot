@@ -157,8 +157,9 @@ class FixtureGoldenTest {
             assertEquals("/api/v1/payments/{*}", feign.path)
 
             val payment = graph("payment-service")
-            assertEquals("payment-service", payment.service)
+            assertEquals(listOf("payment-service"), payment.applications.map { it.name })
             val endpoint = payment.ports.first { it.kind == "HTTP" && it.dir == "IN" }
+            assertEquals(listOf("payment-service"), endpoint.applications)
             assertEquals(feign.path, endpoint.path)
             assertEquals(feign.method, endpoint.method)
 
@@ -349,6 +350,102 @@ class FixtureGoldenTest {
             assertTrue(g.calls.all { it.from in ids && it.to in ids }, "함수 목록에 없는 출발/도착: ${g.calls.filter { it.from !in ids || it.to !in ids }}")
             assertTrue(g.throws.all { it.from in ids }, "${g.throws.filter { it.from !in ids }}")
             assertTrue(g.functions.none { it.name == "<init>" })
+        }
+    }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("멀티모듈 레포: @SpringBootApplication 마다 앱, 공통 모듈 함수는 노드 하나")
+    inner class MultiApp {
+        private val g = graph("shop")
+        private val core = "com.company.shop.core"
+        private val cancel = "$core.ShopService#cancel(long)"
+        private val send = "$core.Notifier#send(long)"
+
+        private fun apps(from: String, to: String) = g.calls.firstOrNull { it.from == from && it.to == to }?.applications
+            ?: fail("호출 없음 $from -> $to: ${g.calls}")
+
+        @Test
+        fun `앱 2개와 각 앱이 포함하는 모듈을 bootJar 로 찾는다`() {
+            assertEquals(listOf("shop-api", "shop-batch"), g.applications.map { it.name })
+            val api = g.applications.first { it.name == "shop-api" }
+            assertEquals("com.company.shop.api.ShopApiApplication", api.mainClass)
+            assertEquals("shop-api", api.module)
+            assertEquals(listOf("shop-api", "shop-core"), api.modules)
+            assertEquals(listOf("shop-batch", "shop-core"), g.applications.first { it.name == "shop-batch" }.modules)
+            assertEquals("shop", g.project)
+        }
+
+        @Test
+        fun `공통 모듈 함수는 노드 하나, 여러 앱의 호출이 거기로 모인다`() {
+            assertEquals(1, g.functions.count { it.id == cancel })
+            assertEquals("shop-core", g.functions.first { it.id == cancel }.module)
+            assertEquals(listOf("shop-api"), apps("com.company.shop.api.ShopController#cancel(long)", cancel))
+            assertEquals(listOf("shop-batch"), apps("com.company.shop.batch.CleanupJob#cleanup()", cancel))
+            assertEquals(listOf("shop-api", "shop-batch"), apps(cancel, send))
+            assertEquals(listOf("shop-api", "shop-batch"), g.throws.single { it.from == cancel }.applications)
+        }
+
+        @Test
+        fun `구현체는 앱마다 다르게 붙는다`() {
+            val byImpl = g.overrides.filter { it.iface == send }.associate { it.impl.substringAfterLast('.') to it.applications }
+            assertEquals(mapOf("SmsNotifier#send(long)" to listOf("shop-api"), "NoopNotifier#send(long)" to listOf("shop-batch")), byImpl)
+        }
+
+        @Test
+        fun `진입점은 자기 앱에만, 설정값은 자기 앱 yml 로 푼다`() {
+            assertEquals(listOf("shop-api"), g.ports.single { it.kind == "HTTP" }.applications)
+            val job = g.ports.single { it.kind == "SCHEDULED" }
+            assertEquals(listOf("shop-batch"), job.applications)
+            assertEquals("fixedDelay:60000", job.schedule)
+        }
+    }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("출력이 schema/graph.schema.json 을 지킨다")
+    inner class Schema {
+        private val schema = com.networknt.schema.JsonSchemaFactory.getInstance(com.networknt.schema.SpecVersion.VersionFlag.V202012)
+            .getSchema(File(fixtures.parentFile, "schema/graph.schema.json").toURI())
+        private val mapper = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()
+
+        @Test
+        fun `모든 픽스처 출력이 스키마를 통과하고 null 필드도 빠짐없이 나온다`() {
+            for (s in listOf("order-service", "payment-service", "point-service", "shop")) {
+                val errors = schema.validate(mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(graph(s)))
+                assertTrue(errors.isEmpty(), "$s 스키마 위반:\n" + errors.take(20).joinToString("\n"))
+            }
+        }
+    }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("QueryDSL (kapt Q클래스) → entityAccess")
+    inner class Querydsl {
+        private val g = graph("order-service")
+        private val q = "$P.domain.OrderQueryRepository"
+        private fun acc(fn: String) = g.entityAccess.filter { it.from == "$q#$fn" && it.via == "QUERYDSL" }
+            .map { "${it.entity!!.substringAfterLast('.')} ${it.mode} ${it.method}" }.toSet()
+
+        @Test
+        fun `Q클래스를 쓰는 함수는 그 엔티티 READ`() {
+            assertEquals(setOf("Order READ null"), acc("findBig(long)"))
+        }
+
+        @Test
+        fun `별칭 인스턴스와 조인은 엔티티마다 READ`() {
+            assertEquals(setOf("Order READ null", "User READ null"), acc("findWithUser(java.lang.String)"))
+        }
+
+        @Test
+        fun `update 대상 엔티티는 WRITE`() {
+            assertEquals(setOf("Order WRITE update"), acc("cancelAll(long)"))
+        }
+
+        @Test
+        fun `Q클래스 자체는 노드로 나오지 않는다`() {
+            assertTrue(g.classes.none { it.id.substringAfterLast('.').let { n -> n.startsWith("Q") && n.length > 1 && n[1].isUpperCase() } }, "${g.classes.map { it.id }}")
+            assertTrue(g.entityAccess.filter { it.via == "QUERYDSL" }.all { it.repository == null })
         }
     }
 }

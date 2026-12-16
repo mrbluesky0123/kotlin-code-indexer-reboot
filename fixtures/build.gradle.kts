@@ -3,6 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.jvm") apply false
     id("org.jetbrains.kotlin.plugin.spring") apply false
     id("org.jetbrains.kotlin.plugin.jpa") apply false
+    id("org.jetbrains.kotlin.kapt") apply false
     id("org.springframework.boot") version "3.4.2" apply false
     id("io.spring.dependency-management") version "1.1.7" apply false
 }
@@ -11,7 +12,8 @@ subprojects {
     apply(plugin = "org.jetbrains.kotlin.jvm")
     apply(plugin = "org.jetbrains.kotlin.plugin.spring")
     // common-lib 은 사내 공통 라이브러리 역할: 일반 jar 로 서비스 bootJar 의 BOOT-INF/lib 에 들어간다
-    if (name != "common-lib") apply(plugin = "org.springframework.boot")
+    val library = name in setOf("common-lib", "shop", "shop-core")   // bootJar 없는 라이브러리 모듈
+    if (!library) apply(plugin = "org.springframework.boot")
     apply(plugin = "io.spring.dependency-management")
 
     group = "com.company"
@@ -21,7 +23,7 @@ subprojects {
         imports { mavenBom("org.springframework.cloud:spring-cloud-dependencies:2024.0.0") }
     }
 
-    if (name != "common-lib") dependencies {
+    if (!library) dependencies {
         "implementation"("org.springframework.boot:spring-boot-starter-web")
         "implementation"("org.springframework.boot:spring-boot-starter-validation")
         "implementation"("org.springframework.kafka:spring-kafka")

@@ -129,25 +129,32 @@ const cut=(s,n)=>s.length>n?s.slice(0,n-1)+'…':s;
 const h=(t,a,...kids)=>{const e=document.createElement(t);for(const k in a||{}){if(k==='on')e.onclick=a.on;else if(k==='text')e.textContent=a.text;else e.setAttribute(k,a[k])}for(const c of kids.flat())if(c!=null&&c!==false)e.append(c.nodeType?c:document.createTextNode(c));return e};
 const cache={},EL={n:new Map(),e:[],lit:[]};let lastW=0,G=null,cur='msa',sel=null,T={k:1,x:0,y:0};
 
+// v1(서비스 하나 = 파일 하나) 파일도 v2 모양으로 맞춰 읽는다: 앱 = service, 모듈 = service
+function v2(g){if((g.schemaVersion||1)>=2)return g;const a=[g.service];const st=xs=>(xs||[]).map(x=>({...x,applications:x.applications||a}));
+ return {...g,project:g.service,applications:[{name:g.service,mainClass:null,module:g.service,modules:[g.service]}],
+  functions:g.functions.map(f=>({...f,module:f.module??(f.origin==='project'?g.service:null)})),
+  calls:st(g.calls),overrides:st(g.overrides),throws:st(g.throws),exceptionHandlers:st(g.exceptionHandlers),entityAccess:st(g.entityAccess),ports:st(g.ports)}}
 function build(key,graphs){
- const N=new Map(),E=[],seen=new Set(),ecs=new Map(),handlers={},svcs=[];
+ graphs=graphs.map(v2);
+ const N=new Map(),E=[],seen=new Set(),ecs=new Map(),handlers=[],svcs=[];
  const addE=(s,t,type,label,extra)=>{const k=s+'|'+t+'|'+type;if(seen.has(k))return;seen.add(k);E.push({s,t,type,label,...extra,i:E.length})};
- for(const g of graphs){const svc=g.service;svcs.push(svc);handlers[svc]=g.exceptionHandlers||[];for(const ec of g.errorCodes||[])ecs.set(ec.id,ec)}
+ for(const g of graphs){for(const a of g.applications)svcs.push(a.name);handlers.push(...(g.exceptionHandlers||[]));for(const ec of g.errorCodes||[])ecs.set(ec.id,ec)}
  for(const g of graphs){
-  const svc=g.service,fm=new Map(g.functions.map(f=>[f.id,f]));
-  const fn=id=>{if(!N.has(id)){const f=fm.get(id);const [c,m]=id.split('#');N.set(id,{id,type:'fn',svc,f,cls:c,name:f?.name||m.split('(')[0],ports:[]})}return N.get(id)};
-  for(const c of g.calls){fn(c.from);fn(c.to);addE(c.from,c.to,c.kind==='SPRING_EVENT'?'event':c.async?'async':'call',c.kind==='SPRING_EVENT'?'event '+(c.detail?.phase||''):WIRED[c.kind]?WIRED[c.kind]+' '+(c.detail?.pattern||c.detail?.advice||''):'',{line:c.line})}
-  for(const o of g.overrides||[]){fn(o.iface);fn(o.impl);addE(o.iface,o.impl,'impl',o.primary?'impl · @Primary':'impl')}
+  // 레인 = 함수가 정의된 모듈 (라이브러리 함수는 첫 앱 레인)
+  const svc=g.applications[0].name,fm=new Map(g.functions.map(f=>[f.id,f]));
+  const fn=id=>{if(!N.has(id)){const f=fm.get(id);const [c,m]=id.split('#');N.set(id,{id,type:'fn',svc:f?.module||svc,f,cls:c,name:f?.name||m.split('(')[0],ports:[]})}return N.get(id)};
+  for(const c of g.calls){fn(c.from);fn(c.to);addE(c.from,c.to,c.kind==='SPRING_EVENT'?'event':c.async?'async':'call',c.kind==='SPRING_EVENT'?'event '+(c.detail?.phase||''):WIRED[c.kind]?WIRED[c.kind]+' '+(c.detail?.pattern||c.detail?.advice||''):'',{line:c.line,apps:c.applications})}
+  for(const o of g.overrides||[]){fn(o.iface);fn(o.impl);addE(o.iface,o.impl,'impl',(o.primary?'impl · @Primary':'impl')+(graphs.some(x=>x.applications.length>1)?' · '+o.applications.join(','):''),{apps:o.applications})}
   for(const p of g.ports)fn(p.fn).ports.push(p);
-  for(const t of g.throws){if(!t.errorCode)continue;fn(t.from);const id='err:'+t.errorCode;if(!N.has(id))N.set(id,{id,type:'err',svc,code:t.errorCode,ec:ecs.get(t.errorCode)});addE(t.from,id,'throws','',{exception:t.exception,via:t.via,viaFunction:t.viaFunction,line:t.line})}
-  for(const a of g.entityAccess||[]){const r=(g.repositories||[]).find(r=>r.id===a.repository);const tb=r?.table||sn(a.entity);const id='tbl:'+svc+':'+tb;if(!N.has(id))N.set(id,{id,type:'tbl',svc,name:tb,entity:a.entity});const via=g.calls.find(c=>c.from===a.from&&c.to.startsWith(a.repository+'#'+a.method+'('));addE(via?via.to:a.from,id,'db',a.mode)}
+  for(const t of g.throws){if(!t.errorCode)continue;fn(t.from);const id='err:'+t.errorCode;if(!N.has(id))N.set(id,{id,type:'err',svc,code:t.errorCode,ec:ecs.get(t.errorCode)});addE(t.from,id,'throws','',{exception:t.exception,via:t.via,viaFunction:t.viaFunction,line:t.line,apps:t.applications})}
+  for(const a of g.entityAccess||[]){const r=(g.repositories||[]).find(r=>r.id===a.repository);const tb=r?.table||sn(a.entity);const id='tbl:'+(g.project||svc)+':'+tb;if(!N.has(id))N.set(id,{id,type:'tbl',svc:fn(a.from).svc,name:tb,entity:a.entity});const via=a.repository&&g.calls.find(c=>c.from===a.from&&c.to.startsWith(a.repository+'#'+a.method+'('));addE(via?via.to:a.from,id,'db',a.mode)}
  }
  const fns=[...N.values()].filter(n=>n.type==='fn'),port=(d,k)=>fns.flatMap(n=>n.ports.filter(p=>p.dir===d&&p.kind===k).map(p=>({n,p})));
  const links=[],broken=[];
  const IN_HTTP=port('IN','HTTP');
  for(const {n,p} of port('OUT','HTTP')){const IN=IN_HTTP,same=i=>i.p.method===p.method||p.method==='ANY'||i.p.method==='ANY';
-  let m=IN.find(i=>i.n.svc===p.targetService&&same(i)&&i.p.path===p.path),rule='EXACT';
-  if(!m){const c=IN.filter(i=>i.n.svc!==n.svc&&same(i)&&p.path.endsWith(i.p.path)&&i.p.path.length>1).sort((a,b)=>b.p.path.length-a.p.path.length);if(c.length){m=c[0];rule='SUFFIX via '+(p.targetService||'?')}}
+  let m=IN.find(i=>(i.p.applications||[]).includes(p.targetService)&&same(i)&&i.p.path===p.path),rule='EXACT';
+  if(!m){const c=IN.filter(i=>!(i.p.applications||[]).some(a=>(p.applications||[]).includes(a))&&same(i)&&p.path.endsWith(i.p.path)&&i.p.path.length>1).sort((a,b)=>b.p.path.length-a.p.path.length);if(c.length){m=c[0];rule='SUFFIX via '+(p.targetService||'?')}}
   if(m){addE(n.id,m.n.id,'http',p.method+' '+p.path+(rule==='EXACT'?'':' · '+rule),{rule});links.push('http')}else broken.push(p)}
  const outs=port('OUT','KAFKA'),ins=port('IN','KAFKA');
  for(const v of new Set([...outs,...ins].map(x=>x.p.topic?.value).filter(Boolean))){
@@ -163,7 +170,8 @@ function build(key,graphs){
  for(const e of E){N.get(e.s).out.push(e);N.get(e.t).inn.push(e)}
  for(const n of N.values())if(n.type==='err'&&n.inn.length)n.svc=N.get(n.inn[0].s).svc;
  const used=new Set();for(const n of N.values())used.add(n.svc);
- return {N,E,handlers,svcs,links,broken,lanes:DS[key].lanes.filter(l=>used.has(l)),big:N.size>BIG};
+ const lanes=DS[key].lanes?DS[key].lanes.filter(l=>used.has(l)):[...used].filter(l=>l!=='kafka').sort().concat(used.has('kafka')?['kafka']:[]);
+ return {N,E,handlers,svcs,links,broken,lanes,big:N.size>BIG};
 }
 function layout(N,VE,lanes){
  // 재귀 없이: (1) 명시적 스택 DFS 로 순환을 만드는 역방향 엣지만 골라 빼고 (2) 위상 순서로 깊이(최장 경로) 계산.
@@ -245,17 +253,19 @@ function hl(src){if(src.length>200000)return esc(src);try{return hl0(src)}catch(
 function hl0(src){const re=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"""[\s\S]*?"""|"[^"\\\n]*(?:\\.[^"\\\n]*)*"|@[A-Za-z_]\w*|\b(?:fun|val|var|class|interface|object|data|enum|open|abstract|override|private|protected|internal|return|if|else|when|for|while|throw|try|catch|is|in|as|null|true|false|this|suspend|companion|lateinit|by|init|constructor)\b)/g;
  let o='',l=0;for(const m of src.matchAll(re)){o+=esc(src.slice(l,m.index));const t=m[0];const c=t[0]==='/'?'c':t[0]==='"'?'s':t[0]==='@'?'a':'k';o+=`<span class="${c}">${esc(t)}</span>`;l=m.index+t.length}return o+esc(src.slice(l))}
 function code(src,start){const box=h('div',{class:'code'});const n=src.split('\n').length;const g=h('pre',{class:'gut'});g.textContent=Array.from({length:n},(_,i)=>start+i).join('\n');const p=h('pre',{class:'src'});p.innerHTML=hl(src);box.append(g,p);return box}
-function handlerFor(svc,exc,code){return (G.handlers[svc]||[]).find(hd=>hd.exceptions.includes(exc)||hd.errorCodes.includes(code))}
+function handlerFor(apps,exc,code){return G.handlers.find(hd=>(!apps||hd.applications.some(a=>apps.includes(a)))&&(hd.exceptions.includes(exc)||hd.errorCodes.includes(code)))}
 function errCard(en,hops){
  const ec=en.ec,last=hops[hops.length-1];const c=h('div',{class:'err'});
  c.append(h('div',null,h('b',{text:(ec?.code?ec.code+' ':'')+en.code.split('#')[1]})));if(ec?.message)c.append(h('div',{class:'m',text:ec.message}));
  const p=h('div',{class:'path'});hops.forEach((e,i)=>{if(i===0)p.append(go(e.s));if(G.N.get(e.t).type==='err')return;if(e.type==='http'||e.type==='kafka')p.append(h('span',{class:'x',text:e.type==='http'?' ⇢ '+e.label+' ⇢ ':' ⇢ '}));else p.append(' → ');p.append(go(e.t))});c.append(p);
- const hd=handlerFor(en.svc,last.exception,en.code);
- c.append(h('div',{class:'hd',text:hd?`${en.svc} · ${sn(hd.fn.split('#')[0])}.${hd.fn.split('#')[1].split('(')[0]} 가 받아서 ${hd.mode==='PASS_THROUGH'?'오류코드를 그대로 응답':'고정 코드로 응답'} (${hd.mode})`:`${en.svc} 에는 이 예외를 받는 @ExceptionHandler 가 없음${last.exception?' · '+sn(last.exception):''}${last.via==='helper'?' · '+sn(last.viaFunction?.split('#')[0])+'.'+last.viaFunction?.split('#')[1].split('(')[0]+' 경유':''}`}));
+ // 이 경로가 성립하는 앱 = 경로 엣지들의 applications 교집합
+ const apps=hops.reduce((acc,e)=>e.apps?(acc?acc.filter(a=>e.apps.includes(a)):[...e.apps]):acc,null),an=(apps||[]).join(', ')||en.svc;
+ const hd=handlerFor(apps,last.exception,en.code);
+ c.append(h('div',{class:'hd',text:hd?`${an} · ${sn(hd.fn.split('#')[0])}.${hd.fn.split('#')[1].split('(')[0]} 가 받아서 ${hd.mode==='PASS_THROUGH'?'오류코드를 그대로 응답':'고정 코드로 응답'} (${hd.mode})`:`${an} 에는 이 예외를 받는 @ExceptionHandler 가 없음${last.exception?' · '+sn(last.exception):''}${last.via==='helper'?' · '+sn(last.viaFunction?.split('#')[0])+'.'+last.viaFunction?.split('#')[1].split('(')[0]+' 경유':''}`}));
  return c}
 function panel(n,down,up){
  const A=$('side');A.replaceChildren();A.scrollTop=0;
- const kind=n.type==='fn'?{entry:'HTTP 진입점',listener:'Kafka 리스너',client:'HTTP 클라이언트',inherit:'상속 메서드 (선언 없음)',fn:'함수'}[n.role]:{err:'오류코드',topic:'Kafka 토픽',tbl:'DB 테이블'}[n.type];
+ const kind=n.type==='fn'?{entry:'HTTP 진입점',listener:n.ports.some(p=>p.kind==='SCHEDULED')?'@Scheduled 진입점':'Kafka 리스너',client:'HTTP 클라이언트',inherit:'상속 메서드 (선언 없음)',fn:'함수'}[n.role]:{err:'오류코드',topic:'Kafka 토픽',tbl:'DB 테이블'}[n.type];
  if(G.big)A.append(h('button',{class:'btn',on:()=>refocus(n.id),text:'이 함수 기준으로 다시 그리기'}));
  A.append(h('div',{class:'kick',text:(n.svc==='kafka'?'Kafka':n.svc)+' · '+kind}),h('h2',{text:n.type==='fn'?sn(n.cls)+'.'+n.name+'()':tops(n).join(' · ')}));
  if(n.type==='fn'){
@@ -292,7 +302,7 @@ async function load(key){
  G=cache[key];makeView(G.big?around(DS[key].start):null);lastW=$('wrap').clientWidth;$('note').textContent=DS[key].note+(window.KCI_PROV&&key!=='custom'?' · '+window.KCI_PROV:'');draw();figs();$('ttl').textContent=title();fit();select(DS[key].start,false);if(T.k<.85){T.k=.95;const n=G.N.get(DS[key].start);T.x=16;T.y=$('wrap').clientHeight/2-(n.y+NH/2)*T.k;apply()}
 }
 $('ds-msa').onclick=()=>load('msa');$('ds-custom').onclick=()=>load('custom');$('ds-kpay').onclick=()=>load('kpay');
-function loadGraphs(gs,note){const sv=gs.map(g=>g.service);DS.custom.lanes=[sv[0],...sv.slice(1),'kafka'].filter((v,i,a)=>a.indexOf(v)===i);DS.custom.lanes.splice(Math.min(2,DS.custom.lanes.length-1),0,DS.custom.lanes.pop());cache.custom=build('custom',gs);const ns=[...cache.custom.N.values()];DS.custom.start=(ns.find(n=>n.role==='entry')||ns.find(n=>n.role==='listener')||ns[0])?.id;DS.custom.note=gs.map(g=>`${g.service} · indexer ${g.indexerVersion} · ${g.indexedAt}`).join('  /  ')+' — '+note;$('ds-custom').hidden=false;load('custom')}
+function loadGraphs(gs,note){DS.custom.lanes=null;cache.custom=build('custom',gs);const ns=[...cache.custom.N.values()];DS.custom.start=(ns.find(n=>n.role==='entry')||ns.find(n=>n.role==='listener')||ns[0])?.id;DS.custom.note=gs.map(g=>`${g.project||g.service}${g.applications?' ('+g.applications.map(a=>a.name).join(', ')+')':''} · indexer ${g.indexerVersion} · ${g.indexedAt}`).join('  /  ')+' — '+note;$('ds-custom').hidden=false;load('custom')}
 $('file').addEventListener('change',async ev=>{try{const gs=await Promise.all([...ev.target.files].map(f=>f.text().then(JSON.parse)));if(!gs.length)return;loadGraphs(gs,'이 브라우저에서만 읽었고 어디에도 올리지 않습니다.')}catch(e){$('msg').style.display='grid';$('msg').textContent='파일을 읽지 못했습니다: '+e.message}});
 $('ds-pet').onclick=()=>load('pet');$('fit').onclick=()=>fit();
 const wrap=$('wrap');let drag=null;
@@ -309,7 +319,7 @@ q.addEventListener('keydown',ev=>{if(ev.key==='Enter'){res.querySelector('button
 const ro=new ResizeObserver(()=>{const w=wrap.clientWidth;if(G&&Math.abs(w-lastW)>40){lastW=w;fit()}});ro.observe(wrap);
 // indexer.jar --html / view 로 만든 파일: 그 그래프만 보여준다 (데이터는 JSON 블록 → JSON.parse 가 JS 리터럴보다 훨씬 빠르다)
 {const el=document.getElementById('kci-data');if(el&&!window.KCI_GRAPHS){try{window.KCI_GRAPHS=JSON.parse(el.textContent)}catch(e){$('msg').textContent='내장 데이터를 읽지 못했습니다: '+e.message}}}
-if(Array.isArray(window.KCI_GRAPHS)&&window.KCI_GRAPHS.length){for(const k of ['msa','pet','kpay'])$('ds-'+k).hidden=true;$('ds-custom').textContent=window.KCI_GRAPHS.length+'개 서비스';loadGraphs(window.KCI_GRAPHS,window.KCI_PROV||'indexer 가 만든 파일입니다. 외부로 아무것도 보내지 않습니다.')}
+if(Array.isArray(window.KCI_GRAPHS)&&window.KCI_GRAPHS.length){for(const k of ['msa','pet','kpay'])$('ds-'+k).hidden=true;$('ds-custom').textContent=window.KCI_GRAPHS.reduce((n,g)=>n+(g.applications?.length||1),0)+'개 앱';loadGraphs(window.KCI_GRAPHS,window.KCI_PROV||'indexer 가 만든 파일입니다. 외부로 아무것도 보내지 않습니다.')}
 else load('msa');
 }
 </script>

@@ -42,6 +42,8 @@ data class KafkaUse(val from: FnKey, val topic: Set<V>, val payload: Set<V>, val
 
 private const val SCHEDULED = "org/springframework/scheduling/annotation/Scheduled"
 private const val SCHEDULES = "org/springframework/scheduling/annotation/Schedules"
+private const val QUERYDSL_ENTITY_PATH = "com/querydsl/core/types/dsl/EntityPathBase"
+private val QUERYDSL_FACTORIES = listOf("com/querydsl/jpa/JPQLQueryFactory", "com/querydsl/jpa/impl/JPAQueryFactory", "com/querydsl/sql/SQLQueryFactory")
 
 class Indexer(
     private val repo: ClassRepo,
@@ -55,6 +57,7 @@ class Indexer(
     private val callSites = mutableListOf<CallSite>()
     private val fnLines = HashMap<FnKey, MutableList<Int>>()
     private val enumRefs = HashMap<FnKey, MutableSet<V.EnumConst>>()
+    private val typeRefs = HashMap<FnKey, MutableSet<String>>()       // 함수 안에서 필드/생성으로 참조한 타입 (QueryDSL Q클래스 판정용)
     private val inlineCalls = mutableListOf<Triple<FnKey, String, Int?>>()   // (from, inline 함수 이름, line)
     private val declared = LinkedHashMap<FnKey, Pair<LoadedClass, MethodNode>>()
     private val referenced = LinkedHashMap<FnKey, String?>()                   // 선언 안 됐지만 호출되는 함수 -> 실제 선언 타입
@@ -89,23 +92,26 @@ class Indexer(
         droppedNonFunction = (calls + eventEdges + wiring).size - allCalls.size +
             throws.count { it.from !in fnIds } + throwsEx.count { it.from !in fnIds }
 
+        // 이 앱에서 성립하는 관계: applications = [service]. 여러 앱 결과는 GraphMerger 가 합친다.
+        val app = listOf(service)
         return Graph(
-            service = service,
+            project = service,
             gitSha = gitSha,
             indexedAt = Instant.now().toString(),
             indexerVersion = indexerVersion,
+            applications = emptyList(),
             classes = classesOut(),
             functions = functions,
-            calls = allCalls.distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 }, { it.to })),
-            overrides = overrides.distinct().sortedBy { it.iface + it.impl },
+            calls = allCalls.distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 }, { it.to })).map { it.copy(applications = app) },
+            overrides = overrides.distinct().sortedBy { it.iface + it.impl }.map { it.copy(applications = app) },
             errorCodes = errorCodes.sortedBy { it.id },
-            throws = throws.filter { it.from in fnIds }.distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 })),
-            throwsException = throwsEx.filter { it.from in fnIds }.distinct().sortedBy { it.from },
-            exceptionHandlers = handlers.sortedBy { it.fn },
+            throws = throws.filter { it.from in fnIds }.distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 })).map { it.copy(applications = app) },
+            throwsException = throwsEx.filter { it.from in fnIds }.distinct().sortedBy { it.from }.map { it.copy(applications = app) },
+            exceptionHandlers = handlers.sortedBy { it.fn }.map { it.copy(applications = app) },
             repositories = repos.sortedBy { it.id },
-            entityAccess = access.filter { it.from in fnIds }.distinct().sortedWith(compareBy({ it.from }, { it.repository }, { it.method })),
-            ports = ports.filter { it.fn in fnIds }.distinct().sortedWith(compareBy({ it.kind }, { it.dir }, { it.fn })),
-            unresolved = unresolved.distinct().sortedBy { it.toString() },
+            entityAccess = access.filter { it.from in fnIds }.distinct().sortedWith(compareBy({ it.from }, { it.repository }, { it.method })).map { it.copy(applications = app) },
+            ports = ports.filter { it.fn in fnIds }.distinct().sortedWith(compareBy({ it.kind }, { it.dir }, { it.fn })).map { it.copy(applications = app) },
+            unresolved = unresolved.distinct().sortedBy { it.toString() }.map { it.copy(applications = app) },
         )
     }
 
@@ -123,8 +129,12 @@ class Indexer(
                     when (insn) {
                         is LineNumberNode -> { line = insn.line; if (own.contains(insn.line)) fnLines.getOrPut(real) { mutableListOf() } += insn.line }
                         is MethodInsnNode -> if (own.contains(line)) callSites += CallSite(real, c, m, insn, line, flow)
-                        is FieldInsnNode -> if (insn.opcode == Opcodes.GETSTATIC && insn.desc == "L${insn.owner};" && repo.isEnum(insn.owner))
-                            enumRefs.getOrPut(real) { mutableSetOf() } += V.EnumConst(insn.owner, insn.name)
+                        is FieldInsnNode -> {
+                            if (insn.opcode == Opcodes.GETSTATIC && insn.desc == "L${insn.owner};" && repo.isEnum(insn.owner))
+                                enumRefs.getOrPut(real) { mutableSetOf() } += V.EnumConst(insn.owner, insn.name)
+                            if (own.contains(line)) typeRefs.getOrPut(real) { mutableSetOf() }.let { r -> r += insn.owner; Type.getType(insn.desc).takeIf { it.sort == Type.OBJECT }?.let { r += it.internalName } }
+                        }
+                        is org.objectweb.asm.tree.TypeInsnNode -> if (insn.opcode == Opcodes.NEW && own.contains(line)) typeRefs.getOrPut(real) { mutableSetOf() } += insn.desc
                     }
                 }
                 // inline 함수 호출 흔적: $i$f$<함수명> 지역변수
@@ -851,9 +861,56 @@ class Indexer(
             val owner = call.to.substringBefore('#')
             val r = repos[owner] ?: return@mapNotNull null
             val method = call.to.substringAfter('#').substringBefore('(')
-            EntityAccessOut(call.from, owner, r.entity, if (writes.matches(method)) "WRITE" else "READ", method)
+            EntityAccessOut(call.from, "SPRING_DATA", owner, r.entity, if (writes.matches(method)) "WRITE" else "READ", method)
         }.distinct()
-        return repos.values.toList() to access
+        return repos.values.toList() to (access + querydslAccess())
+    }
+
+    // ------------------------------------------------------------------ 11b. QueryDSL (Q클래스 → 엔티티)
+    //
+    // 함수 안에서 QOrder.order / QOrder("o") / qOrder.amount 처럼 Q클래스를 쓰면 그 엔티티를 READ.
+    // 같은 함수에서 queryFactory.update(q) / delete(q) / insert(q) 의 대상이면 그 엔티티는 WRITE (READ 는 따로 내지 않는다).
+    // Q클래스 = EntityPathBase<엔티티> 의 하위 타입. 엔티티는 제네릭 시그니처에서 읽는다 (이름 규칙 추측 아님).
+
+    private val qEntity = HashMap<String, String?>()
+    private fun entityOfQ(type: String): String? = qEntity.getOrPut(type) {
+        if (!repo.isSubtypeOf(type, QUERYDSL_ENTITY_PATH)) return@getOrPut null
+        var t: String? = type
+        var guard = 0
+        while (t != null && guard++ < 6) {
+            val h = repo.header(t) ?: return@getOrPut null
+            h.signature?.let { sig -> Regex("""Lcom/querydsl/core/types/dsl/EntityPathBase<L([^;<]+);>""").find(sig)?.let { return@getOrPut it.groupValues[1] } }
+            t = h.superName
+        }
+        null
+    }
+
+    private fun querydslAccess(): List<EntityAccessOut> {
+        val out = mutableListOf<EntityAccessOut>()
+        val writes = HashMap<FnKey, MutableMap<String, String>>()   // fn -> entity -> method
+        for (cs in callSites) {
+            if (cs.name !in setOf("update", "delete", "insert") || Type.getArgumentTypes(cs.desc).size != 1) continue
+            if (!QUERYDSL_FACTORIES.any { repo.isSubtypeOf(cs.owner, it) }) continue
+            val o = cs.flow.origin(cs.flow.argValue(cs.insn, 0, 1))
+            val t = when (o) {
+                is FieldInsnNode -> Type.getType(o.desc).takeIf { it.sort == Type.OBJECT }?.internalName
+                is org.objectweb.asm.tree.TypeInsnNode -> o.desc
+                is MethodInsnNode -> Type.getReturnType(o.desc).takeIf { it.sort == Type.OBJECT }?.internalName
+                else -> null
+            }
+            val e = t?.let { entityOfQ(it) }
+            if (e != null) writes.getOrPut(cs.from) { mutableMapOf() }[e] = cs.name
+            else unresolved += UnresolvedOut(cs.from.id, "QUERYDSL_WRITE", cs.name, "${cs.name}() 대상 Q클래스를 알아내지 못함 (이 함수의 엔티티는 READ 로만 나감)")
+        }
+        for ((fn, types) in typeRefs) {
+            val entities = types.mapNotNull { entityOfQ(it) }.toSortedSet()
+            val w = writes[fn].orEmpty()
+            for (e in entities + w.keys) {
+                val m = w[e]
+                out += EntityAccessOut(fn.id, "QUERYDSL", null, e.toFqn(), if (m != null) "WRITE" else "READ", m)
+            }
+        }
+        return out
     }
 
     // ------------------------------------------------------------------ 12. 노드 출력 (+ 소스 매핑)
@@ -864,7 +921,7 @@ class Indexer(
             val anns = c.node.anns()
             val file = sources?.fileFor(c.name, c.node.sourceFile)
             val snip = file?.let { sources?.type(it, c.name.substringAfterLast('/').substringAfterLast('$')) }
-            ClassOut(c.name.toFqn(), classKind(c, anns), c.origin, anns.map { it.simpleName }.distinct(),
+            ClassOut(c.name.toFqn(), classKind(c, anns), c.origin, c.module, anns.map { it.simpleName }.distinct(),
                 snip?.file ?: file?.let { sources?.relPath(it) }, snip?.let { listOf(it.startLine, it.endLine) }, snip?.source)
         }.sortedBy { it.id }
 
@@ -895,7 +952,7 @@ class Indexer(
                 !lines.isNullOrEmpty() -> sources?.function(file, k.name, lines.min(), lines.max())
                 else -> sources?.abstractFunction(file, c.name.substringAfterLast('/').substringAfterLast('$'), k.name) // 인터페이스/추상 메서드
             }
-            out += FunctionOut(k.id, k.owner.toFqn(), k.name, signature(k), declared = true, inheritedFrom = null, origin = c.origin,
+            out += FunctionOut(k.id, k.owner.toFqn(), k.name, signature(k), declared = true, inheritedFrom = null, origin = c.origin, module = c.module,
                 annotations = m.anns().map { it.simpleName }.distinct(), suspend = k.isSuspend.takeIf { it },
                 file = snip?.file ?: file?.let { sources?.relPath(it) }, lines = snip?.let { listOf(it.startLine, it.endLine) } ?: lines?.let { listOf(it.min(), it.max()) },
                 kdoc = snip?.kdoc, source = snip?.source)
@@ -903,7 +960,7 @@ class Indexer(
         for ((k, decl) in referenced) {
             if (k in declared) continue
             out += FunctionOut(k.id, k.owner.toFqn(), k.name, signature(k), declared = false, inheritedFrom = decl?.toFqn(),
-                origin = repo.classes[k.owner]?.origin ?: "external", annotations = emptyList(), suspend = null,
+                origin = repo.classes[k.owner]?.origin ?: "external", module = repo.classes[k.owner]?.module, annotations = emptyList(), suspend = null,
                 file = null, lines = null, kdoc = null, source = null)
         }
         return out.sortedBy { it.id }

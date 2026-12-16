@@ -10,7 +10,7 @@ import java.util.jar.JarInputStream
 import java.util.zip.ZipFile
 
 /** 분석 대상 클래스 (프로젝트 또는 사내 공통 jar). 코드까지 전부 읽는다. */
-class LoadedClass(val node: ClassNode, val origin: String) {
+class LoadedClass(val node: ClassNode, val origin: String, val module: String? = null) {
     val name: String get() = node.name
     val isInterface get() = node.access and Opcodes.ACC_INTERFACE != 0
     val isEnum get() = node.access and Opcodes.ACC_ENUM != 0
@@ -20,7 +20,7 @@ class LoadedClass(val node: ClassNode, val origin: String) {
 }
 
 /** 라이브러리 클래스는 계층 조회용 헤더만 보관한다. */
-class ClassHeader(val name: String, val superName: String?, val interfaces: List<String>, val access: Int, val methods: Set<String>)
+class ClassHeader(val name: String, val superName: String?, val interfaces: List<String>, val access: Int, val methods: Set<String>, val signature: String? = null)
 
 /**
  * 클래스 저장소.
@@ -35,9 +35,17 @@ class ClassRepo(private val basePackages: List<String>) {
 
     fun isBase(internalName: String) = basePackages.any { internalName.startsWith(it) }
 
-    fun loadProjectDir(dir: File) {
+    fun loadProjectDir(dir: File, module: String? = null) {
         dir.walkTopDown().filter { it.isFile && it.extension == "class" }.forEach { f ->
-            f.inputStream().use { addFull(it, "project") }
+            f.inputStream().use { addFull(it, "project", module) }
+        }
+    }
+
+    /** 생성 코드(kapt 가 만든 QueryDSL Q클래스 등: build/classes/java/main) — 함수로 보지 않고 계층/시그니처 조회용 헤더만. */
+    fun loadHeaderDir(dir: File) {
+        dir.walkTopDown().filter { it.isFile && it.extension == "class" }.forEach { f ->
+            val h = f.inputStream().use { header(ClassReader(it)) }
+            if (h.name !in classes) headers[h.name] = h
         }
     }
 
@@ -60,23 +68,23 @@ class ClassRepo(private val basePackages: List<String>) {
         }
     }
 
-    private fun addFull(input: InputStream, origin: String) {
+    private fun addFull(input: InputStream, origin: String, module: String? = null) {
         val node = ClassNode()
         ClassReader(input).accept(node, ClassReader.SKIP_FRAMES)
         if (node.name.endsWith("module-info") || node.name.endsWith("package-info")) return
         if (classes[node.name]?.origin == "project") return
-        classes[node.name] = LoadedClass(node, origin)
+        classes[node.name] = LoadedClass(node, origin, module)
     }
 
     private fun header(cr: ClassReader): ClassHeader {
         val node = ClassNode()
         cr.accept(node, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
-        return ClassHeader(node.name, node.superName, node.interfaces, node.access, node.methods.map { it.name + it.desc }.toSet())
+        return ClassHeader(node.name, node.superName, node.interfaces, node.access, node.methods.map { it.name + it.desc }.toSet(), node.signature)
     }
 
     /** 프로젝트/사내 클래스 또는 라이브러리 헤더. JDK 클래스는 실행 중인 JVM 에서 읽는다. */
     fun header(name: String): ClassHeader? {
-        classes[name]?.let { c -> return ClassHeader(c.name, c.node.superName, c.node.interfaces, c.node.access, c.node.methods.map { it.name + it.desc }.toSet()) }
+        classes[name]?.let { c -> return ClassHeader(c.name, c.node.superName, c.node.interfaces, c.node.access, c.node.methods.map { it.name + it.desc }.toSet(), c.node.signature) }
         headers[name]?.let { return it }
         if (name in missing) return null
         val res = ClassLoader.getSystemResourceAsStream("$name.class")
