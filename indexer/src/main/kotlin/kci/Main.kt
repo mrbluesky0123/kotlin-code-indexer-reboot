@@ -9,6 +9,8 @@ import kci.input.ProjectScanner
 import kci.analysis.toFqn
 import kci.output.ApplicationOut
 import kci.output.GraphMerger
+import kci.output.LibMode
+import kci.output.LibPruner
 import kci.output.Graph
 import kci.scan.ClassRepo
 import kci.source.SourceMapper
@@ -35,6 +37,10 @@ Kotlin 호출 그래프 인덱서 — 컴파일된 .class 를 읽어 graph.json 
   --report <file>          리포트 파일 (기본: index-report.md)
   --no-source              함수 소스 원문을 넣지 않음
   --html <file>            브라우저로 바로 여는 그래프 HTML 도 만든다 (데이터 내장, 외부 전송 없음)
+  --lib-functions <mode>   사내 공통 jar(BOOT-INF/lib 중 base-package 클래스가 든 jar) 함수를 어디까지 남길지
+                             meaningful (기본) 앱 코드에서 불리고, 그 아래로 오류코드·예외·외부 호출·DB 접근에 닿는 것만
+                             used              앱 코드에서 불리는 것 전부
+                             all               전부 (안 쓰는 함수 포함)
   --extra-source <dirs>    추가 소스 루트(콤마 구분). 사내 공통 모듈 소스처럼 이 서비스 밖에 있는 src/main/kotlin
 """
 
@@ -51,6 +57,7 @@ fun main(args: Array<String>) {
 
     val (graph, info) = try {
         runIndex(root, basePackages, opts["service"], withSource = "no-source" !in opts, project = opts["project"],
+            libMode = LibMode.of(opts["lib-functions"]),
             bootJar = opts["boot-jar"]?.let { File(it) }, gitSha = opts["git-sha"] ?: System.getenv("CI_COMMIT_SHA"),
             extraSources = opts["extra-source"]?.split(',')?.map { File(it.trim()).absoluteFile.normalize() }.orEmpty())
     } catch (e: IllegalStateException) {
@@ -95,8 +102,8 @@ private fun view(args: List<String>) {
 }
 
 /** 앱 하나의 분석 입력/결과 요약 (리포트용). */
-data class AppRun(val app: ApplicationOut, val spec: AppSpec, val classDirs: Int, val bootJars: Int, val sourceRoots: Int, val dropped: Int)
-data class RunInfo(val apps: List<AppRun>)
+data class AppRun(val app: ApplicationOut, val spec: AppSpec, val classDirs: Int, val bootJars: Int, val sourceRoots: Int, val dropped: Int, val droppedLib: Int)
+data class RunInfo(val apps: List<AppRun>, val libMode: LibMode)
 
 /**
  * 인덱싱 실행 (CLI 와 테스트에서 공용).
@@ -111,6 +118,7 @@ fun runIndex(
     gitSha: String? = null,
     extraSources: List<File> = emptyList(),
     project: String? = null,
+    libMode: LibMode = LibMode.MEANINGFUL,
 ): Pair<Graph, RunInfo> {
     val specs = ProjectScanner.apps(root, listOfNotNull(bootJar))
     check(specs.any { s -> s.modules.isNotEmpty() }) { "build/classes/kotlin/main 을 찾지 못했습니다. 먼저 ./gradlew bootJar 를 실행하세요. root=$root" }
@@ -127,13 +135,14 @@ fun runIndex(
         val srcRoots = spec.modules.flatMap { it.sourceRoots } + extraSources.filter { it.isDirectory }
         val sources = if (withSource) SourceMapper(root, srcRoots) else null
         val indexer = Indexer(repo, config, sources, name, gitSha, INDEXER_VERSION)
-        graphs += indexer.run()
+        val pruned = LibPruner.prune(indexer.run(), libMode)   // 사내 공통 jar 함수 거르기 (앱 기준)
+        graphs += pruned.graph
         val app = ApplicationOut(name, spec.mainClass?.toFqn(), spec.module?.name, spec.modules.map { it.name })
-        runs += AppRun(app, spec, spec.modules.sumOf { it.classDirs.size }, spec.bootJars.size, srcRoots.size, indexer.droppedNonFunction)
+        runs += AppRun(app, spec, spec.modules.sumOf { it.classDirs.size }, spec.bootJars.size, srcRoots.size, indexer.droppedNonFunction, pruned.droppedFunctions)
     }
     check(runs.map { it.app.name }.toSet().size == runs.size) { "앱 이름이 겹칩니다: ${runs.map { it.app.name }}. 각 앱 모듈의 spring.application.name 을 확인하세요." }
     val graph = GraphMerger.merge(project ?: root.name, gitSha, java.time.Instant.now().toString(), INDEXER_VERSION, runs.map { it.app }, graphs)
-    return graph to RunInfo(runs)
+    return graph to RunInfo(runs, libMode)
 }
 
 private fun parseArgs(args: Array<String>): Map<String, String> {
@@ -159,12 +168,14 @@ object Report {
         appendLine()
         appendLine("## 애플리케이션 ${info.apps.size}개")
         appendLine()
-        appendLine("| 앱 | 메인 클래스 | 포함 모듈 | 입력 (classes/bootJar/소스) | 진입점 HTTP/Kafka/@Scheduled | 제외한 생성자 등 기록 |")
-        appendLine("|---|---|---|---|---|---|")
+        appendLine("공통 jar 함수: `${info.libMode.name.lowercase()}` 기준으로 남김")
+        appendLine()
+        appendLine("| 앱 | 메인 클래스 | 포함 모듈 | 입력 (classes/bootJar/소스) | 진입점 HTTP/Kafka/@Scheduled | 제외한 생성자 등 기록 | 제외한 공통 jar 함수 |")
+        appendLine("|---|---|---|---|---|---|---|")
         for (r in info.apps) {
             val a = r.app.name
             fun cnt(k: String) = g.ports.count { it.dir == "IN" && it.kind == k && a in it.applications }
-            appendLine("| $a | ${r.app.mainClass ?: "(못 찾음: 레포 전체를 한 앱으로)"} | ${r.app.modules.joinToString(", ")} | ${r.classDirs}/${r.bootJars}/${r.sourceRoots} | ${cnt("HTTP")}/${cnt("KAFKA")}/${cnt("SCHEDULED")} | ${r.dropped} |")
+            appendLine("| $a | ${r.app.mainClass ?: "(못 찾음: 레포 전체를 한 앱으로)"} | ${r.app.modules.joinToString(", ")} | ${r.classDirs}/${r.bootJars}/${r.sourceRoots} | ${cnt("HTTP")}/${cnt("KAFKA")}/${cnt("SCHEDULED")} | ${r.dropped} | ${r.droppedLib} |")
         }
         info.apps.mapNotNull { r -> r.spec.note?.let { "- ${r.app.name}: $it" } }.takeIf { it.isNotEmpty() }?.let { notes ->
             appendLine(); notes.forEach { appendLine(it) }

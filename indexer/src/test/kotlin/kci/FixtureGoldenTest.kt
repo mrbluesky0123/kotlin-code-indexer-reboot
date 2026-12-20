@@ -448,4 +448,33 @@ class FixtureGoldenTest {
             assertTrue(g.entityAccess.filter { it.via == "QUERYDSL" }.all { it.repository == null })
         }
     }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("사내 공통 jar 함수 거르기 (--lib-functions)")
+    inner class LibFunctions {
+        private val pay = "com.company.payment.PaymentService#pay(long,long)"
+        private val ext = "com.company.common.HttpServletExtensionsKt"
+        private fun libFns(mode: kci.output.LibMode) =
+            runIndex(File(fixtures, "payment-service"), listOf("com/company/"), libMode = mode).first
+                .functions.filter { it.origin.startsWith("lib:") }.map { it.id.substringAfter("com.company.common.") }.toSet()
+
+        @Test
+        fun `meaningful - 오류코드에 닿는 공통 함수만 남고 유틸과 안 쓰는 함수는 빠진다`() {
+            val g = graph("payment-service")   // 기본값 = meaningful
+            val lib = g.functions.filter { it.origin.startsWith("lib:") }.map { it.id }.toSet()
+            assertEquals(setOf("com.company.common.CommonKt#failCommon(com.company.common.CommonErrorCode)", "$ext#requireAmount(long)"), lib)
+            assertTrue(g.calls.any { it.from == pay && it.to == "$ext#requireAmount(long)" })
+            assertTrue(g.calls.none { it.to.contains("maskCard") }, "유틸 호출 엣지도 빠져야 함")
+            assertTrue(g.throws.any { it.from == "$ext#requireAmount(long)" && it.errorCode.endsWith("#EXTERNAL_TIMEOUT") })
+        }
+
+        @Test
+        fun `used 는 불리는 유틸까지, all 은 안 쓰는 함수까지`() {
+            val used = libFns(kci.output.LibMode.USED)
+            assertTrue("HttpServletExtensionsKt#maskCard(java.lang.String)" in used, "$used")
+            assertTrue(used.none { it.contains("unusedCommonHelper") })
+            assertTrue(libFns(kci.output.LibMode.ALL).any { it.contains("unusedCommonHelper") })
+        }
+    }
 }

@@ -40,6 +40,7 @@ java -jar indexer.jar --base-package com.company [--project-root .] [--service �
 - **레포 하나 = graph.json 하나.** 레포 안에서 `@SpringBootApplication` 이 있는 모듈마다 앱 하나로 따로 분석(자기 모듈 + 그 앱 bootJar 에 든 형제 모듈, 자기 `application*.yml` 만)한 뒤 한 파일로 합친다. 그래서 레포 루트에서 bootJar 까지 빌드하고 `--project-root` 를 레포 루트로 준다.
 - 앱 이름은 그 앱 모듈의 `spring.application.name` 에서 읽는다 (Feign `name` 과 맞물리는 키). 없으면 모듈 디렉터리 이름.
 - `build/libs` 의 bootJar 에서 `BOOT-INF/lib` 의 **사내 공통 jar**(base-package 로 시작하는 클래스를 가진 jar)도 분석한다.
+- 사내 공통 jar 함수는 끝까지 분석하되, 출력에는 **앱 코드에서 불리고 그 아래로 오류코드·예외·외부 호출(HTTP/Kafka)·DB 접근에 닿는 것만** 남긴다 (`--lib-functions meaningful`, 기본). 유틸(`maskCard`, `getClientIp` 같은)이나 안 쓰는 함수는 빠진다. 불리는 건 전부 보려면 `used`, 예전처럼 전부는 `all`. 레포 안 모듈 함수는 항상 전부 남는다. 몇 개 뺐는지는 리포트에 나온다.
 - 공통 모듈 소스가 서비스 밖에 있으면 `--extra-source` 로 넘기면 그 함수들에도 소스가 붙는다.
 
 ## 내 PC 에서 바로 보기

@@ -2,6 +2,8 @@ package com.company.payment
 
 import com.company.common.CommonErrorCode
 import com.company.common.failCommon
+import com.company.common.maskCard
+import com.company.common.requireAmount
 import org.springframework.stereotype.Service
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
@@ -28,6 +30,8 @@ class PaymentController(private val paymentService: PaymentService) {
 @Service
 class PaymentService {
     fun pay(orderId: Long, amount: Long): PayResponse {
+        requireAmount(amount)
+        println("card ${"1234567812345678".maskCard()}")
         if (amount > 5_000_000) throw PaymentException(PaymentErrorCode.PAYMENT_DECLINED)
         if (!pgAvailable()) failCommon(CommonErrorCode.EXTERNAL_TIMEOUT)
         return PayResponse("pay-$orderId")
