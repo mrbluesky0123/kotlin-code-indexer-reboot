@@ -32,6 +32,15 @@ button:focus-visible,input:focus-visible,.n:focus-visible{outline:3px solid var(
 #res{position:absolute;top:56px;left:max(3vw,16px);z-index:5;background:var(--card);border:1px solid var(--line);border-radius:10px;width:min(420px,92vw);box-shadow:0 8px 30px #0003;display:none}
 #res button{display:block;width:100%;text-align:left;border:0;background:none;color:var(--ink);padding:10px 12px;font:14px Inter,sans-serif;min-height:44px;cursor:pointer}
 #res button:hover{background:var(--lane)}
+#pk{position:absolute;top:56px;right:max(3vw,16px);z-index:6;background:var(--card);border:1px solid var(--line);border-radius:10px;width:min(560px,94vw);box-shadow:0 8px 30px #0003;padding:12px;display:flex;flex-direction:column;gap:8px;max-height:min(72vh,680px)}
+#pk[hidden]{display:none}
+#pk .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#pk input[type=search],#pk input[type=number]{font:15px Inter,sans-serif;min-height:40px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+#pk input[type=search]{flex:1;min-width:200px}#pk input[type=number]{width:84px}
+#pk .lst{overflow:auto;border:1px solid var(--line);border-radius:8px;flex:1;min-height:120px}
+#pk label.it{display:flex;gap:8px;align-items:flex-start;padding:7px 10px;border-bottom:1px solid var(--line);font-size:14px;cursor:pointer}
+#pk label.it:hover{background:var(--lane)}#pk label.it small{color:var(--mute);display:block;font-size:12px;overflow-wrap:anywhere}
+#pk .btn{min-height:40px}#pk .btn.pri{background:var(--ink);color:var(--bg)}
 main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,420px);min-height:0}
 #wrap{position:relative;min-height:0;overflow:hidden;touch-action:none;cursor:grab}
 #g{width:100%;height:100%;display:block;user-select:none}
@@ -97,8 +106,15 @@ ul.l li span{color:var(--mute);flex:none}
 <label class="btn" for="file" style="display:inline-flex;align-items:center">graph.json 열기</label><input id="file" type="file" accept=".json,application/json" multiple hidden>
 <input id="q" type="search" placeholder="함수 · 경로 · 토픽 · 오류코드 검색" autocomplete="off">
 <button class="btn" id="fit">전체 보기</button>
+<button class="btn" id="pick" aria-expanded="false" aria-controls="pk" hidden>시작점 고르기</button>
 <div class="key"><span><i></i>호출</span><span><i style="border-top-style:dashed"></i>코루틴 비동기</span><span><i style="border-top:3px dotted"></i>Spring 이벤트</span><span><i style="border-color:var(--skyd);border-top-width:3px"></i>서비스 간 HTTP</span><span><i style="border-color:var(--skyd);border-top:3px dashed var(--skyd)"></i>Kafka</span><span><i style="border-top:2px dashed var(--mute)"></i>인터페이스 → 구현</span><span><i style="border-top:2px dashed var(--org)"></i>throw</span></div>
 <div id="res"></div>
+<div id="pk" hidden role="dialog" aria-label="시작점 고르기">
+<div class="row"><input id="pkq" type="search" placeholder="경로 · 클래스 · 앱으로 거르기" autocomplete="off"><span class="kick" id="pkn"></span></div>
+<div class="row"><button class="btn" id="pkfirst">앞에서</button><input id="pkcount" type="number" min="1" max="1000" value="100" aria-label="한 번에 고를 시작점 수"><span class="kick">개 고르기 (거른 목록 기준)</span><button class="btn" id="pknone">모두 해제</button></div>
+<div class="lst" id="pkl"></div>
+<div class="row"><button class="btn pri" id="pkgo">선택한 시작점 그리기</button><button class="btn" id="pkclose">닫기</button></div>
+</div>
 </div>
 <main>
 <div id="wrap"><svg id="g" role="img" aria-label="서비스별 레인으로 나눈 함수 호출 그래프"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs><g id="vp"></g></svg><div id="vwinfo" hidden></div><div id="msg">그래프 데이터를 불러오는 중…</div></div>
@@ -120,7 +136,9 @@ const DS={
 DS.custom={files:[],lanes:[],start:null,note:''};
 // BIG: 함수가 이 수를 넘으면 전체를 그리지 않고 선택 함수 주변(위 UPCAP · 아래 DOWNCAP)만 그린다. 검색·목록 클릭으로 옮겨 다닌다.
 const WIRED={INTERCEPTOR:'인터셉터',FILTER:'필터',ASPECT:'AOP'};
-const BIG=1500,UPCAP=150,DOWNCAP=450;let VW=null;
+const BIG=1500,UPCAP=60,DOWNCAP=300,MAXDRAW=1500;let VW=null,PICK=[];
+// 시작점 모드: 처음엔 대표 시작점 하나만 그리고, "시작점 고르기" 로 여러 개(기본 100개 단위)를 골라 그린다.
+// 여러 개를 고르면 시작점마다 아래로 닿는 범위를 나눠 그리고, 합쳐서 MAXDRAW 를 넘으면 거기서 자른다.
 const NW=224,NH=46,CW=290,RH=64,LH=34,LG=18;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -172,7 +190,7 @@ function build(key,graphs){
  for(const n of N.values())if(n.type==='err'&&n.inn.length)n.svc=N.get(n.inn[0].s).svc;
  const used=new Set();for(const n of N.values())used.add(n.svc);
  const lanes=DS[key].lanes?DS[key].lanes.filter(l=>used.has(l)):[...used].filter(l=>l!=='kafka').sort().concat(used.has('kafka')?['kafka']:[]);
- return {N,E,handlers,svcs,links,broken,lanes,big:N.size>BIG};
+ return {N,E,handlers,svcs,links,broken,lanes,big:key==='custom'||N.size>BIG};
 }
 function layout(N,VE,lanes){
  // 재귀 없이: (1) 명시적 스택 DFS 로 순환을 만드는 역방향 엣지만 골라 빼고 (2) 위상 순서로 깊이(최장 경로) 계산.
@@ -201,21 +219,57 @@ function layout(N,VE,lanes){
  return {lanes:lanes.map(l=>({l,y:top[l],h:hgt[l]})),W:80+(maxR+1)*CW,H:y};
 }
 // 뷰: 그릴 부분 그래프. 작은 그래프는 전체, 큰 그래프는 선택한 함수 주변만 (위로 진입점까지, 아래로 도달 범위)
-function makeView(ids){
+function makeView(ids,cutoff){
  const N=ids?new Map([...ids].map(k=>[k,G.N.get(k)])):G.N;
  const E=ids?G.E.filter(e=>N.has(e.s)&&N.has(e.t)):G.E;
  for(const n of N.values())n.x=n.y=null;
  const used=new Set();for(const n of N.values())used.add(n.svc);
  VW={N,E,...layout(N,E,G.lanes.filter(l=>used.has(l))),partial:!!ids};
- const info=$('vwinfo');info.hidden=!ids;if(ids)info.textContent=`함수가 많아서(${G.N.size.toLocaleString()}개) 선택한 곳 주변 ${N.size}개만 그렸습니다. 검색이나 오른쪽 목록으로 옮겨 다니세요.`;
+ const info=$('vwinfo');info.hidden=!ids;if(ids)info.textContent=`전체 노드 ${G.N.size.toLocaleString()}개 중 시작점 ${PICK.length}개 기준으로 ${N.size}개만 그렸습니다${cutoff?' (너무 많아 '+MAXDRAW+'개에서 잘랐습니다)':''}. 위의 "시작점 고르기" 로 여러 개를 고르거나, 검색·오른쪽 목록으로 옮겨 다니세요.`;
 }
-function around(id){
+function around(id,up=UPCAP,down=DOWNCAP){
  const S=new Set([id]);
- for(const [dir,cap] of [['inn',UPCAP],['out',DOWNCAP]]){let c=0;const q=[id];
+ for(const [dir,cap] of [['inn',up],['out',down]]){let c=0;const q=[id];
   for(let i=0;i<q.length&&c<cap;i++)for(const e of G.N.get(q[i])[dir]){const nx=dir==='out'?e.t:e.s;if(S.has(nx))continue;S.add(nx);q.push(nx);if(++c>=cap)break}}
  return S;
 }
-function refocus(id){makeView(around(id));draw();select(id,true)}
+function show(ids){
+ PICK=[...new Set(ids)].filter(id=>G.N.has(id));if(!PICK.length)return;
+ const many=PICK.length>1,up=many?10:UPCAP,down=many?Math.max(40,Math.min(DOWNCAP,Math.floor(MAXDRAW/PICK.length))):DOWNCAP;
+ const S=new Set();let cutoff=false;
+ for(const id of PICK){S.add(id)}
+ for(const id of PICK){for(const k of around(id,up,down)){if(S.size>=MAXDRAW&&!S.has(k)){cutoff=true;continue}S.add(k)}}
+ makeView(S,cutoff);draw();fit();pickBtn();
+ if(!many)select(PICK[0],true);else picked();
+}
+function refocus(id){show([id])}
+// 시작점 후보: HTTP 진입점 · Kafka 리스너 · @Scheduled. 없으면 아무도 안 부르는 함수.
+function starts(){if(G.S)return G.S;let v=[...G.N.values()].filter(n=>n.role==='entry'||n.role==='listener');
+ if(!v.length)v=[...G.N.values()].filter(n=>n.type==='fn'&&!n.inn.length);
+ return G.S=v.sort((a,b)=>a.svc.localeCompare(b.svc)||tops(a)[0].localeCompare(tops(b)[0]))}
+function pickBtn(){const b=$('pick');b.hidden=!G.big;b.textContent=`시작점 고르기 · ${PICK.length}/${starts().length}`}
+// 여러 시작점을 그렸을 때 오른쪽 패널: 고른 시작점 목록
+function picked(){for(const x of EL.lit)x.classList.remove('on','hot','sel');EL.lit=[];$('vp').classList.remove('focus');sel=null;
+ const A=$('side');A.replaceChildren();A.scrollTop=0;
+ A.append(h('div',{class:'kick',text:'여러 시작점 보기'}),h('h2',{text:`시작점 ${PICK.length}개`}),h('p',{class:'kick',text:'노드를 누르면 그 함수의 위아래 경로만 강조됩니다. 목록 이름을 누르면 그 시작점으로 이동합니다.'}),
+  capList(PICK,1000,k=>{const n=G.N.get(k);return h('li',null,go(k),h('span',{text:tops(n)[0]}))}))}
+// 시작점 고르기 창
+const PK=new Set();
+function pkList(){const t=$('pkq').value.trim().toLowerCase();const all=starts();
+ const v=t?all.filter(n=>(n.id+' '+n.svc+' '+tops(n).join(' ')).toLowerCase().includes(t)):all;
+ $('pkn').textContent=`${PK.size}개 선택 · ${v.length}/${all.length}개 표시`;
+ const shown=v.slice(0,1500);
+ $('pkl').replaceChildren(...shown.map(n=>{const cb=h('input',{type:'checkbox'});cb.checked=PK.has(n.id);cb.onchange=()=>{cb.checked?PK.add(n.id):PK.delete(n.id);$('pkn').textContent=`${PK.size}개 선택 · ${v.length}/${all.length}개 표시`};
+  const [a,b]=tops(n);return h('label',{class:'it'},cb,h('div',null,h('div',{text:a}),h('small',{text:n.svc+' · '+b})))}),
+  ...(v.length>shown.length?[h('div',{class:'kick',style:'padding:8px 10px',text:`외 ${v.length-shown.length}개 — 위에서 걸러 보세요`})]:[]));
+ return v}
+function pkOpen(open){const p=$('pk');p.hidden=!open;$('pick').setAttribute('aria-expanded',String(open));if(open){PK.clear();PICK.forEach(k=>PK.add(k));pkList();$('pkq').focus()}}
+$('pick').onclick=()=>pkOpen($('pk').hidden);$('pkclose').onclick=()=>pkOpen(false);
+$('pkq').addEventListener('input',pkList);
+$('pkfirst').onclick=()=>{const n=Math.max(1,Math.min(1000,+$('pkcount').value||100));const v=pkList();PK.clear();v.slice(0,n).forEach(x=>PK.add(x.id));pkList()};
+$('pknone').onclick=()=>{PK.clear();pkList()};
+$('pkgo').onclick=()=>{if(!PK.size)return;pkOpen(false);show([...PK])};
+$('pk').addEventListener('keydown',ev=>{if(ev.key==='Escape')pkOpen(false)});
 const tops=n=>{if(n.type==='topic')return['Kafka topic',n.name];if(n.type==='err')return[n.ec?.code||sn(n.code.split('#')[0]),n.code.split('#')[1]];if(n.type==='tbl')return['테이블',n.name];
  let p=n.ports[0];const l1=n.role==='entry'?p.method+' '+p.path:n.role==='listener'?(p.kind==='SCHEDULED'?'@Scheduled':'@KafkaListener'):n.role==='client'?(p=n.ports.find(q=>q.dir==='OUT'&&q.kind==='HTTP'),(p.client==='WEBCLIENT'?'WebClient → ':'Feign → ')+(p.targetService||'?')):sn(n.cls);
  return[l1,(n.role==='entry'||n.role==='listener'||n.role==='client'?sn(n.cls)+'.':'')+n.name+'()']};
@@ -267,7 +321,8 @@ function errCard(en,hops){
 function panel(n,down,up){
  const A=$('side');A.replaceChildren();A.scrollTop=0;
  const kind=n.type==='fn'?{entry:'HTTP 진입점',listener:n.ports.some(p=>p.kind==='SCHEDULED')?'@Scheduled 진입점':'Kafka 리스너',client:'HTTP 클라이언트',inherit:'상속 메서드 (선언 없음)',fn:'함수'}[n.role]:{err:'오류코드',topic:'Kafka 토픽',tbl:'DB 테이블'}[n.type];
- if(G.big)A.append(h('button',{class:'btn',on:()=>refocus(n.id),text:'이 함수 기준으로 다시 그리기'}));
+ if(G.big){const bs=h('div',{class:'row',style:'display:flex;gap:8px;flex-wrap:wrap'});bs.append(h('button',{class:'btn',on:()=>refocus(n.id),text:'이 함수만 다시 그리기'}));
+  if(!PICK.includes(n.id))bs.append(h('button',{class:'btn',on:()=>show([...PICK,n.id]),text:'지금 그림에 시작점으로 추가'}));A.append(bs)}
  A.append(h('div',{class:'kick',text:(n.svc==='kafka'?'Kafka':n.svc)+' · '+kind}),h('h2',{text:n.type==='fn'?sn(n.cls)+'.'+n.name+'()':tops(n).join(' · ')}));
  if(n.type==='fn'){
   if(n.f?.file)A.append(h('div',{class:'file',text:n.f.file+(n.f.lines?':'+n.f.lines[0]+'–'+n.f.lines[1]:'')}));
@@ -300,7 +355,7 @@ async function load(key){
  if(!cache[key]){$('msg').style.display='grid';$('msg').textContent='그래프 데이터를 불러오는 중…';
   try{const gs=await Promise.all(DS[key].files.map(f=>(window.KCI_DATA?.[f]?Promise.resolve(window.KCI_DATA[f]):fetch('data/'+f+'.json').then(r=>{if(!r.ok)throw new Error(f+'.json '+r.status);return r.json()}))));cache[key]=build(key,gs)}
   catch(err){$('msg').textContent='샘플 데이터를 불러오지 못했습니다. 위의 "graph.json 열기" 로 파일을 여세요.';return}}
- G=cache[key];makeView(G.big?around(DS[key].start):null);lastW=$('wrap').clientWidth;$('note').textContent=DS[key].note+(window.KCI_PROV&&key!=='custom'?' · '+window.KCI_PROV:'');draw();figs();$('ttl').textContent=title();fit();select(DS[key].start,false);if(T.k<.85){T.k=.95;const n=G.N.get(DS[key].start);T.x=16;T.y=$('wrap').clientHeight/2-(n.y+NH/2)*T.k;apply()}
+ G=cache[key];PICK=G.big?[DS[key].start]:[];pkOpen(false);$('pick').hidden=!G.big;makeView(G.big?around(DS[key].start):null);if(G.big)pickBtn();lastW=$('wrap').clientWidth;$('note').textContent=DS[key].note+(window.KCI_PROV&&key!=='custom'?' · '+window.KCI_PROV:'');draw();figs();$('ttl').textContent=title();fit();select(DS[key].start,false);if(T.k<.85){T.k=.95;const n=G.N.get(DS[key].start);T.x=16;T.y=$('wrap').clientHeight/2-(n.y+NH/2)*T.k;apply()}
 }
 $('ds-msa').onclick=()=>load('msa');$('ds-custom').onclick=()=>load('custom');$('ds-kpay').onclick=()=>load('kpay');
 function loadGraphs(gs,note){DS.custom.lanes=null;cache.custom=build('custom',gs);const ns=[...cache.custom.N.values()];DS.custom.start=(ns.find(n=>n.role==='entry')||ns.find(n=>n.role==='listener')||ns[0])?.id;DS.custom.note=gs.map(g=>`${g.project||g.service}${g.applications?' ('+g.applications.map(a=>a.name).join(', ')+')':''} · indexer ${g.indexerVersion} · ${g.indexedAt}`).join('  /  ')+' — '+note;$('ds-custom').hidden=false;load('custom')}
