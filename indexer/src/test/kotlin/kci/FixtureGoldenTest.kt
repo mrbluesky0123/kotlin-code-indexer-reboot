@@ -367,7 +367,7 @@ class FixtureGoldenTest {
 
         @Test
         fun `앱 2개와 각 앱이 포함하는 모듈을 bootJar 로 찾는다`() {
-            assertEquals(listOf("shop-api", "shop-batch"), g.applications.map { it.name })
+            assertEquals(listOf("shop-admin", "shop-api", "shop-batch"), g.applications.map { it.name })
             val api = g.applications.first { it.name == "shop-api" }
             assertEquals("com.company.shop.api.ShopApiApplication", api.mainClass)
             assertEquals("shop-api", api.module)
@@ -382,8 +382,19 @@ class FixtureGoldenTest {
             assertEquals("shop-core", g.functions.first { it.id == cancel }.module)
             assertEquals(listOf("shop-api"), apps("com.company.shop.api.ShopController#cancel(long)", cancel))
             assertEquals(listOf("shop-batch"), apps("com.company.shop.batch.CleanupJob#cleanup()", cancel))
-            assertEquals(listOf("shop-api", "shop-batch"), apps(cancel, send))
-            assertEquals(listOf("shop-api", "shop-batch"), g.throws.single { it.from == cancel }.applications)
+            assertEquals(listOf("shop-admin", "shop-api", "shop-batch"), apps(cancel, send))
+            assertEquals(listOf("shop-admin", "shop-api", "shop-batch"), g.throws.single { it.from == cancel }.applications)
+        }
+
+        @Test
+        fun `앱 이름은 자기 모듈 yml 에서만 읽고, 겹치면 모듈 이름으로 구분한다`() {
+            val byName = g.applications.associateBy { it.name }
+            // admin 은 자기 yml 에 이름이 없음 → 공통 모듈 yml 의 shop-common 을 빌려 쓰지 않고 모듈 이름
+            assertEquals(null, byName.getValue("shop-admin").serviceName)
+            assertTrue(g.applications.none { it.name == "shop-common" })
+            // batch 가 api 와 같은 spring.application.name → 둘 다 모듈 이름으로, 원래 이름은 serviceName 에
+            assertEquals("shop-api", byName.getValue("shop-api").serviceName)
+            assertEquals("shop-api", byName.getValue("shop-batch").serviceName)
         }
 
         @Test
@@ -394,7 +405,9 @@ class FixtureGoldenTest {
 
         @Test
         fun `진입점은 자기 앱에만, 설정값은 자기 앱 yml 로 푼다`() {
-            assertEquals(listOf("shop-api"), g.ports.single { it.kind == "HTTP" }.applications)
+            val http = g.ports.filter { it.kind == "HTTP" }
+            assertEquals(listOf("shop-api"), http.single { it.path!!.startsWith("/api/shop/") }.applications)
+            assertEquals(listOf("shop-admin"), http.single { it.path!!.startsWith("/admin/") }.applications)
             val job = g.ports.single { it.kind == "SCHEDULED" }
             assertEquals(listOf("shop-batch"), job.applications)
             assertEquals("fixedDelay:60000", job.schedule)

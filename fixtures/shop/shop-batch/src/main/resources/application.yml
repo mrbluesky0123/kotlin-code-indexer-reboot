@@ -1,6 +1,7 @@
+# api 와 같은 이름을 쓰는 batch (실제 회사에서 흔한 실수/관행) → 모듈 이름으로 구분돼야 함
 spring:
   application:
-    name: shop-batch
+    name: shop-api
 shop:
   cleanup:
     delay: 60000

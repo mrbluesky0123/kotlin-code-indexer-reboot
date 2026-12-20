@@ -122,27 +122,51 @@ fun runIndex(
 ): Pair<Graph, RunInfo> {
     val specs = ProjectScanner.apps(root, listOfNotNull(bootJar))
     check(specs.any { s -> s.modules.isNotEmpty() }) { "build/classes/kotlin/main 을 찾지 못했습니다. 먼저 ./gradlew bootJar 를 실행하세요. root=$root" }
+    val names = appNames(root, specs, service)
     val runs = mutableListOf<AppRun>()
     val graphs = mutableListOf<Graph>()
-    for (spec in specs) {
+    for ((spec, nm) in specs.zip(names)) {
         val repo = ClassRepo(basePackages)
         spec.modules.forEach { m -> m.classDirs.forEach { repo.loadProjectDir(it, m.name) } }
         spec.modules.forEach { m -> m.generatedClassDirs.forEach { repo.loadHeaderDir(it) } }
         spec.bootJars.forEach { runCatching { repo.loadBootJar(it) }.onFailure { e -> System.err.println("[indexer] bootJar 읽기 실패 ${it.name}: ${e.message}") } }
         val config = Config.load(spec.modules.flatMap { it.resources })   // 앱 모듈 설정이 먼저(우선)
-        val name = (if (specs.size == 1) service else null) ?: config["spring.application.name"]?.let { config.resolve(it) ?: it }
-            ?: spec.module?.simpleName ?: root.name
+        val (name, serviceName, nameNote) = nm
         val srcRoots = spec.modules.flatMap { it.sourceRoots } + extraSources.filter { it.isDirectory }
         val sources = if (withSource) SourceMapper(root, srcRoots) else null
         val indexer = Indexer(repo, config, sources, name, gitSha, INDEXER_VERSION)
         val pruned = LibPruner.prune(indexer.run(), libMode)   // 사내 공통 jar 함수 거르기 (앱 기준)
         graphs += pruned.graph
-        val app = ApplicationOut(name, spec.mainClass?.toFqn(), spec.module?.name, spec.modules.map { it.name })
-        runs += AppRun(app, spec, spec.modules.sumOf { it.classDirs.size }, spec.bootJars.size, srcRoots.size, indexer.droppedNonFunction, pruned.droppedFunctions)
+        val app = ApplicationOut(name, serviceName, spec.mainClass?.toFqn(), spec.module?.name, spec.modules.map { it.name })
+        runs += AppRun(app, if (nameNote == null) spec else spec.copy(note = listOfNotNull(spec.note, nameNote).joinToString(" / ")), spec.modules.sumOf { it.classDirs.size }, spec.bootJars.size, srcRoots.size, indexer.droppedNonFunction, pruned.droppedFunctions)
     }
-    check(runs.map { it.app.name }.toSet().size == runs.size) { "앱 이름이 겹칩니다: ${runs.map { it.app.name }}. 각 앱 모듈의 spring.application.name 을 확인하세요." }
     val graph = GraphMerger.merge(project ?: root.name, gitSha, java.time.Instant.now().toString(), INDEXER_VERSION, runs.map { it.app }, graphs)
     return graph to RunInfo(runs, libMode)
+}
+
+/**
+ * 앱 이름 정하기. spring.application.name 은 **앱 모듈 자기 설정 파일에서만** 읽는다 (공통 모듈 yml 의 값을 빌려 쓰지 않는다).
+ * 이름이 겹치면 (예: api 와 batch 가 둘 다 order) 겹친 앱들은 모듈 디렉터리 이름으로 구분하고,
+ * spring.application.name 은 serviceName 으로 남긴다 (다른 서비스가 부를 때 쓰는 이름이라 Linker 가 이걸로도 맞춘다).
+ */
+private fun appNames(root: File, specs: List<AppSpec>, override: String?): List<Triple<String, String?, String?>> {
+    val base = specs.map { spec ->
+        val own = Config.load(spec.module?.resources ?: spec.modules.flatMap { it.resources })
+        val svc = own["spring.application.name"]?.let { own.resolve(it) ?: it }
+        val name = (if (specs.size == 1) override else null) ?: svc ?: spec.module?.simpleName ?: root.name
+        Triple(name, svc, spec)
+    }
+    val dup = base.groupBy { it.first }.filter { it.value.size > 1 }.keys
+    val out = base.map { (name, svc, spec) ->
+        if (name !in dup) Triple(name, svc, null)
+        else {
+            val m = spec.module?.simpleName ?: name
+            Triple(m, svc, "앱 이름 '$name' 이 다른 앱과 겹쳐서 모듈 이름 '$m' 으로 구분함 (serviceName=${svc ?: "-"})")
+        }
+    }
+    // 모듈 이름까지 겹치면 경로로
+    val dup2 = out.groupBy { it.first }.filter { it.value.size > 1 }.keys
+    return out.mapIndexed { i, t -> if (t.first in dup2) Triple(specs[i].module?.name?.replace('/', '-') ?: "${t.first}-$i", t.second, t.third) else t }
 }
 
 private fun parseArgs(args: Array<String>): Map<String, String> {

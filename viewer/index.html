@@ -131,7 +131,7 @@ const cache={},EL={n:new Map(),e:[],lit:[]};let lastW=0,G=null,cur='msa',sel=nul
 
 // v1(서비스 하나 = 파일 하나) 파일도 v2 모양으로 맞춰 읽는다: 앱 = service, 모듈 = service
 function v2(g){if((g.schemaVersion||1)>=2)return g;const a=[g.service];const st=xs=>(xs||[]).map(x=>({...x,applications:x.applications||a}));
- return {...g,project:g.service,applications:[{name:g.service,mainClass:null,module:g.service,modules:[g.service]}],
+ return {...g,project:g.service,applications:[{name:g.service,serviceName:g.service,mainClass:null,module:g.service,modules:[g.service]}],
   functions:g.functions.map(f=>({...f,module:f.module??(f.origin==='project'?g.service:null)})),
   calls:st(g.calls),overrides:st(g.overrides),throws:st(g.throws),exceptionHandlers:st(g.exceptionHandlers),entityAccess:st(g.entityAccess),ports:st(g.ports)}}
 function build(key,graphs){
@@ -151,9 +151,10 @@ function build(key,graphs){
  }
  const fns=[...N.values()].filter(n=>n.type==='fn'),port=(d,k)=>fns.flatMap(n=>n.ports.filter(p=>p.dir===d&&p.kind===k).map(p=>({n,p})));
  const links=[],broken=[];
- const IN_HTTP=port('IN','HTTP');
+ const IN_HTTP=port('IN','HTTP'),SVCN={};for(const g of graphs)for(const a of g.applications)SVCN[a.name]=a.serviceName||a.name;
+ const callable=(i,t)=>(i.p.applications||[]).some(a=>a===t||SVCN[a]===t);
  for(const {n,p} of port('OUT','HTTP')){const IN=IN_HTTP,same=i=>i.p.method===p.method||p.method==='ANY'||i.p.method==='ANY';
-  let m=IN.find(i=>(i.p.applications||[]).includes(p.targetService)&&same(i)&&i.p.path===p.path),rule='EXACT';
+  let m=IN.find(i=>callable(i,p.targetService)&&same(i)&&i.p.path===p.path),rule='EXACT';
   if(!m){const c=IN.filter(i=>!(i.p.applications||[]).some(a=>(p.applications||[]).includes(a))&&same(i)&&p.path.endsWith(i.p.path)&&i.p.path.length>1).sort((a,b)=>b.p.path.length-a.p.path.length);if(c.length){m=c[0];rule='SUFFIX via '+(p.targetService||'?')}}
   if(m){addE(n.id,m.n.id,'http',p.method+' '+p.path+(rule==='EXACT'?'':' · '+rule),{rule});links.push('http')}else broken.push(p)}
  const outs=port('OUT','KAFKA'),ins=port('IN','KAFKA');

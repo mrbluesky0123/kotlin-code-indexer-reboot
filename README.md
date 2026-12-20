@@ -113,7 +113,7 @@ v1(서비스 하나 = 파일 하나, `service` 필드) 파일도 뷰어는 계�
 ## 서버 Linker 매칭 규칙 (기존 서버에 구현할 부분)
 
 ```
-HTTP : OUT(targetService, method, path)  ==  IN(applications ∋ targetService, method, path)  → EXACT
+HTTP : OUT(targetService, method, path)  ==  IN(method, path), IN 의 앱 name 또는 serviceName == targetService  → EXACT
        targetService 가 앱 이름이 아니면(게이트웨이 등) OUT.path 가 IN.path 로 끝나는 것   → SUFFIX
 KAFKA: 토픽 일치 + messageType.simpleName 일치                              → TYPE_NAME
        토픽 일치 + messageType.fields 일치                                   → TYPE_SHAPE

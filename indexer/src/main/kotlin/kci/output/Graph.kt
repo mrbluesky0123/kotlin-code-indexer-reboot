@@ -34,9 +34,10 @@ data class Graph(
     companion object { const val SCHEMA_VERSION = 2 }
 }
 
-/** @SpringBootApplication 하나. name = 그 앱의 spring.application.name (없으면 모듈 이름). 서비스 간 연결(targetService)은 이 이름으로 맞춘다. */
+/** @SpringBootApplication 하나. */
 data class ApplicationOut(
-    val name: String,
+    val name: String,                 // 레포 안에서 유일. 보통 spring.application.name, 다른 앱과 겹치면 모듈 디렉터리 이름
+    val serviceName: String?,         // 그 앱 모듈 설정의 spring.application.name (없으면 null). Linker 는 targetService 를 name 또는 이것과 맞춘다
     val mainClass: String?,           // @SpringBootApplication 클래스 FQN. 앱을 못 찾아 레포 전체를 한 앱으로 본 경우 null
     val module: String?,              // 앱 모듈 (레포 루트 기준 경로)
     val modules: List<String>,        // 이 앱에 들어가는 레포 안 모듈 (자기 자신 포함)

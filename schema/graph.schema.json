@@ -35,9 +35,10 @@
 
     "application": {
       "type": "object", "additionalProperties": false,
-      "required": ["name", "mainClass", "module", "modules"],
+      "required": ["name", "serviceName", "mainClass", "module", "modules"],
       "properties": {
-        "name": { "type": "string", "description": "spring.application.name (없으면 모듈 디렉터리 이름). 다른 레포의 targetService 와 맞춰지는 이름" },
+        "name": { "type": "string", "description": "레포 안에서 유일한 앱 이름. 보통 spring.application.name, 다른 앱과 겹치면 모듈 디렉터리 이름. 관계의 applications 가 이 값" },
+        "serviceName": { "$ref": "#/$defs/strOrNull", "description": "앱 모듈 설정의 spring.application.name (없으면 null). 다른 레포의 targetService 는 name 또는 serviceName 과 맞춘다" },
         "mainClass": { "$ref": "#/$defs/strOrNull", "description": "@SpringBootApplication 클래스. 레포에 앱이 없어 전체를 한 앱으로 본 경우 null" },
         "module": { "$ref": "#/$defs/strOrNull", "description": "앱 모듈 (레포 루트 기준 경로). 위와 같은 경우 null" },
         "modules": { "type": "array", "items": { "type": "string" }, "description": "이 앱에 포함되는 레포 안 모듈 (자기 자신 + bootJar 에 든 형제 모듈)" }
