@@ -51,3 +51,26 @@ class OrderAuditConsumer {
     @KafkaHandler(isDefault = true)
     fun onUnknown(payload: Any) {}
 }
+
+/** 사내 합성 어노테이션: @KafkaListener 를 메타로 달고 topics/groupId 를 넘긴다. */
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+@KafkaListener
+annotation class PointListener(
+    @get:org.springframework.core.annotation.AliasFor(annotation = KafkaListener::class, attribute = "topics") val topics: Array<String> = [],
+    @get:org.springframework.core.annotation.AliasFor(annotation = KafkaListener::class, attribute = "groupId") val groupId: String = "",
+)
+
+/** operator invoke 를 가진 빈을 함수 타입으로 주입받아 호출한다. */
+@Component
+class PointCalculator : (Long) -> Long {
+    override fun invoke(amount: Long): Long = amount / 100
+}
+
+@Component
+class OrderPaidConsumer(private val calc: (Long) -> Long, private val pointService: PointService) {
+    @PointListener(topics = ["#{'\${app.topic.order-paid:order.paid}'}"], groupId = "point-paid")
+    fun onPaid(event: OrderCreated) {
+        pointService.accrue(event.userId, calc(event.amount))
+    }
+}

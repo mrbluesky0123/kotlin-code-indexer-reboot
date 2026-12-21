@@ -189,6 +189,24 @@ class Indexer(
         Explain.note("${Explain.short(real.id)}$where: 바이트코드 안의 호출 ${calls.size}개 = ${calls.joinToString()}")
     }
 
+    /**
+     * kotlin FunctionN.invoke 호출의 실제 대상: 받는 값이 필드(주입된 빈)이고 그 필드의 제네릭 타입(예: Function1<String, Integer>)을
+     * 구현한 사내 클래스가 있으면 그 클래스의 invoke. 람다를 넘겨받은 파라미터 등은 알 수 없으므로 빈 목록.
+     */
+    private fun functionTypeTargets(cs: CallSite): List<FnKey> {
+        val fi = cs.flow.origin(cs.flow.receiverValue(cs.insn)) as? FieldInsnNode ?: return emptyList()
+        val field = repo.classes[fi.owner]?.node?.fields?.firstOrNull { it.name == fi.name } ?: return emptyList()
+        val iface = cs.owner
+        val want = field.signature?.replace(Regex("[+-]"), "")?.takeIf { it.startsWith("L$iface<") }
+        return repo.classes.values.filter { c ->
+            !norm.isAnonymous(c) && iface in c.node.interfaces &&
+                (want == null || c.node.signature?.replace(Regex("[+-]"), "")?.contains(want.removeSuffix(";")) == true)
+        }.mapNotNull { c ->
+            c.node.methods.firstOrNull { it.name == "invoke" && it.access and (Opcodes.ACC_BRIDGE or Opcodes.ACC_SYNTHETIC) == 0 }
+                ?.let { FnKey(c.name, it.name, it.desc) }
+        }
+    }
+
     private fun lineAt(m: MethodNode, label: org.objectweb.asm.tree.LabelNode): Int? {
         var n: org.objectweb.asm.tree.AbstractInsnNode? = label
         while (n != null) { if (n is LineNumberNode) return n.line; n = n.next }
@@ -220,6 +238,14 @@ class Indexer(
             if (name.startsWith("access\$") && repo.classes.containsKey(owner)) {
                 val t = norm.accessorTarget(owner, name, desc) ?: run { skip("필드 접근자 access$") ; null } ?: continue
                 owner = t.owner; name = t.name; desc = t.desc
+            }
+            if (owner.startsWith("kotlin/jvm/functions/Function") && name == "invoke") {
+                // 함수 타입으로 주입받은 빈 호출: private val mapper: (String) -> Int ... mapper(x)
+                val targets = functionTypeTargets(cs)
+                if (ex) Explain.log(cs.from.id, cs.line, "${owner.substringAfterLast('/')}.invoke",
+                    if (targets.isEmpty()) "빠짐: 함수 타입 호출인데 구현 클래스를 못 찾음 (람다 등)" else "함수 타입 → 구현 ${targets.joinToString { Explain.short(it.id) }}")
+                for (t in targets) { register(t); out += CallOut(cs.from.id, t.id, "CALL", async = cs.inClass.name in asyncClasses, line = cs.line) }
+                continue
             }
             if (!repo.isBase(owner)) continue
             if (norm.isLambdaName(name)) { skip("람다 합성 메서드"); continue }
@@ -705,22 +731,27 @@ class Indexer(
     private fun kafkaInPorts(): List<PortOut> {
         val out = mutableListOf<PortOut>()
         for (c in repo.classes.values) {
-            val classListener = c.node.anns().find(SpringTypes.KAFKA_LISTENER)
+            val classListeners = kafkaListeners(c.node.anns())
             for (m in c.node.methods) {
                 val manns = m.anns()
-                val listener = manns.find(SpringTypes.KAFKA_LISTENER)
-                    ?: classListener?.takeIf { manns.has(SpringTypes.KAFKA_HANDLER) } ?: continue
+                val listeners = kafkaListeners(manns).ifEmpty { classListeners.takeIf { manns.has(SpringTypes.KAFKA_HANDLER) }.orEmpty() }
+                if (listeners.isEmpty()) continue
                 val fn = norm.realOf(c.name, m) ?: continue
+                for (listener in listeners) {
                 val group = listener.string("groupId", "id")?.let { resolveOrRaw(it) }
                 val msg = listenerPayloadType(m)?.let { messageType(it) }
-                val topics = listener.strings("topics").map { raw ->
+                val topics = listener.strings("topics").map { raw0 ->
+                    val raw = unSpel(raw0)
                     val r = config.resolve(raw)
                     if (r == null) unresolved += UnresolvedOut(fn.id, "KAFKA_TOPIC", raw, "수신 토픽을 해석하지 못함")
                     TopicOut(r, raw)
-                } + listener.strings("topicPattern").map { TopicOut(config.resolve(it), it, pattern = true) }
+                } + listener.strings("topicPattern").map { TopicOut(config.resolve(unSpel(it)), it, pattern = true) }
+                if (topics.isEmpty()) unresolved += UnresolvedOut(fn.id, "KAFKA_TOPIC", listener.values.toString(), "리스너에 topics/topicPattern 이 없음 (topicPartitions 등)")
                 for (t in topics) {
                     out += PortOut("IN", "KAFKA", fn.id, topic = t, messageType = msg, group = group,
                         confidence = when { t.value == null -> "UNRESOLVED"; msg == null -> "PARTIAL"; else -> "EXACT" })
+                }
+                if (Explain.on(fn.id)) Explain.log(fn.id, null, "@KafkaListener", "IN 포트: 토픽 ${topics.map { it.value ?: "미해결(${it.raw})" }} · 메시지 ${msg?.simpleName ?: "타입 미상"} · group ${group ?: "-"}")
                 }
             }
         }
@@ -728,6 +759,32 @@ class Indexer(
     }
 
     /** 리스너 메서드의 메시지 본문 타입: @Payload > 일반 파라미터, ConsumerRecord<K,V>/Message<T> 는 제네릭에서 */
+    /**
+     * 메서드/클래스에 붙은 @KafkaListener 들: 직접 / @KafkaListeners(반복) / 사내 합성 어노테이션(@KafkaListener 가 붙은 어노테이션).
+     * 합성 어노테이션은 자기 속성(topics, value, groupId, id, topicPattern)이 메타 @KafkaListener 값을 덮어쓴다.
+     */
+    private fun kafkaListeners(anns: List<Ann>, depth: Int = 0): List<Ann> = anns.flatMap { a ->
+        when {
+            a.type == SpringTypes.KAFKA_LISTENER -> listOf(a)
+            a.type == "org/springframework/kafka/annotation/KafkaListeners" -> (a.values["value"] as? List<*>).orEmpty().filterIsInstance<Ann>()
+            depth < 2 && a.type.startsWith("org/springframework/").not() && a.type.startsWith("kotlin/").not() && a.type.startsWith("java/").not() -> {
+                val metas = repo.classes[a.type]?.node?.anns()?.let { kafkaListeners(it, depth + 1) }.orEmpty()
+                metas.map { meta ->
+                    val own = a.values.filterKeys { it in setOf("topics", "value", "groupId", "id", "topicPattern") }.toMutableMap()
+                    own.remove("value")?.let { v -> own.putIfAbsent("topics", v) }
+                    Ann(meta.desc, meta.values + own)
+                }
+            }
+            else -> emptyList()
+        }
+    }
+
+    /** SpEL 로 감싼 placeholder: #{'${x}'} / #{"${x}"} → ${x}. 그 밖의 SpEL(#{@bean.prop}) 은 그대로 (미해결) */
+    private fun unSpel(raw: String): String {
+        val m = Regex("""^#\{\s*['"](.*)['"]\s*}$""").matchEntire(raw.trim()) ?: return raw
+        return m.groupValues[1]
+    }
+
     private fun listenerPayloadType(m: MethodNode): String? {
         val types = Type.getArgumentTypes(m.desc)
         val generic = m.signature?.let { genericParams(it) }

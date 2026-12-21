@@ -517,4 +517,25 @@ class FixtureGoldenTest {
             assertTrue(libFns(kci.output.LibMode.ALL).any { it.contains("unusedCommonHelper") })
         }
     }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("Kafka 리스너 변형 · 함수 타입 invoke")
+    inner class KafkaVariants {
+        private val g by lazy { graph("point-service") }
+        private val onPaid = "com.company.point.OrderPaidConsumer#onPaid(com.company.point.OrderCreated)"
+
+        @Test
+        fun `사내 합성 어노테이션 + SpEL 로 감싼 토픽도 IN 포트가 된다`() {
+            val p = g.ports.singleOrNull { it.fn == onPaid && it.kind == "KAFKA" } ?: fail("IN 포트 없음: ${g.ports.filter { it.kind == "KAFKA" }}")
+            assertEquals("order.paid", p.topic?.value)
+            assertEquals("point-paid", p.group)
+            assertEquals("OrderCreated", p.messageType?.simpleName)
+        }
+
+        @Test
+        fun `함수 타입으로 주입받은 빈의 invoke 를 구현 클래스로 잇는다`() {
+            g.assertCall(onPaid, "com.company.point.PointCalculator#invoke(long)")
+        }
+    }
 }
