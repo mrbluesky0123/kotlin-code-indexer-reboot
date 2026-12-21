@@ -187,7 +187,12 @@ fun runIndex(
         if (Explain.pattern != null) explainFinal(raw, pruned.graph, libMode)
         graphs += pruned.graph
         val app = ApplicationOut(name, serviceName, spec.mainClass?.toFqn(), spec.module?.name, spec.modules.map { it.name })
-        runs += AppRun(app, if (nameNote == null) spec else spec.copy(note = listOfNotNull(spec.note, nameNote).joinToString(" / ")), spec.modules.sumOf { it.classDirs.size }, spec.bootJars.size, srcRoots.size, indexer.droppedNonFunction, pruned.droppedFunctions)
+        val dupNote = repo.duplicates.filterKeys { repo.classes[it]?.origin == "project" }.takeIf { it.isNotEmpty() }?.let { d ->
+            "같은 클래스가 여러 위치에 있음 ${d.size}개 (가장 최근 컴파일본을 씀. 남은 옛 build 폴더면 지우세요) 예: ${d.keys.first().toFqn()} → 안 읽은 것 ${d.values.first().first()}"
+        }
+        dupNote?.let { System.err.println("[indexer] $name: $it") }
+        val notes = listOfNotNull(spec.note, nameNote, dupNote)
+        runs += AppRun(app, if (notes.isEmpty()) spec else spec.copy(note = notes.joinToString(" / ")), spec.modules.sumOf { it.classDirs.size }, spec.bootJars.size, srcRoots.size, indexer.droppedNonFunction, pruned.droppedFunctions)
     }
     val graph = GraphMerger.merge(project ?: root.name, gitSha, java.time.Instant.now().toString(), INDEXER_VERSION, runs.map { it.app }, graphs)
     return graph to RunInfo(runs, libMode)

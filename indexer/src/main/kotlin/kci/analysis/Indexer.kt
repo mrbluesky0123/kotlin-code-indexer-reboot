@@ -177,7 +177,7 @@ class Indexer(
             val f = oc.file
             val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(java.time.ZoneId.systemDefault())
             Explain.note("${Explain.short(outer.toFqn())}: 읽은 class = ${f?.path ?: oc.origin}" + (f?.let { " (컴파일 ${fmt.format(java.time.Instant.ofEpochMilli(it.lastModified()))})" } ?: ""))
-            repo.duplicates[outer]?.let { Explain.note("${Explain.short(outer.toFqn())}: 같은 클래스가 다른 곳에도 있음 (안 읽음): ${it.joinToString()}") }
+            repo.duplicates[outer]?.let { Explain.note("${Explain.short(outer.toFqn())}: 같은 클래스가 다른 곳에도 있음 (가장 최근 것을 읽고 이것들은 안 읽음): ${it.joinToString()}") }
             val src = sources?.fileFor(outer, oc.node.sourceFile)
             if (src != null && f != null && src.lastModified() > f.lastModified())
                 Explain.note("${Explain.short(outer.toFqn())}: ⚠ 소스(${src.name})가 class 보다 나중에 수정됨 → 다시 빌드하고 인덱싱하세요")
