@@ -88,8 +88,13 @@ class Indexer(
         // 생성자는 노드로 만들지 않기로 했으므로, 남겨두면 Neo4j 에서 출발 노드 없는 엣지가 된다.
         val functions = functionsOut()
         val fnIds = functions.mapTo(HashSet()) { it.id }
-        val allCalls = (calls + eventEdges + wiring).filter { it.from in fnIds && it.to in fnIds }
-        droppedNonFunction = (calls + eventEdges + wiring).size - allCalls.size +
+        val allCalls = (calls + eventEdges).filter { it.from in fnIds && it.to in fnIds }
+        val applies = wiring.filter { it.from in fnIds && it.to in fnIds }.map { w ->
+            val d = w.detail.orEmpty()
+            WiringOut(target = w.from, component = w.to, kind = w.kind, componentClass = d["component"] as String,
+                phase = d["phase"] as String?, pattern = d["pattern"] as String?, advice = d["advice"] as String?, pointcut = d["pointcut"] as String?)
+        }
+        droppedNonFunction = (calls + eventEdges + wiring).size - allCalls.size - applies.size +
             throws.count { it.from !in fnIds } + throwsEx.count { it.from !in fnIds }
 
         // 이 앱에서 성립하는 관계: applications = [service]. 여러 앱 결과는 GraphMerger 가 합친다.
@@ -103,6 +108,7 @@ class Indexer(
             classes = classesOut(),
             functions = functions,
             calls = allCalls.distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 }, { it.to })).map { it.copy(applications = app) },
+            wiring = applies.distinct().sortedWith(compareBy({ it.target }, { it.kind }, { it.component })).map { it.copy(applications = app) },
             overrides = overrides.distinct().sortedBy { it.iface + it.impl }.map { it.copy(applications = app) },
             errorCodes = errorCodes.sortedBy { it.id },
             throws = throws.filter { it.from in fnIds }.distinct().sortedWith(compareBy({ it.from }, { it.line ?: 0 })).map { it.copy(applications = app) },

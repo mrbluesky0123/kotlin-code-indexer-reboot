@@ -17,6 +17,8 @@ object GraphMerger {
             functions = nodes(graphs.flatMap { it.functions }, { it.id }, compareBy({ !it.declared }, { it.source == null }, { it.origin != "project" })),
             calls = rel(graphs.flatMap { it.calls }, { it.copy(applications = emptyList()) }, { r, a -> r.copy(applications = a) })
                 .sortedWith(compareBy({ it.from }, { it.line ?: 0 }, { it.to }, { it.kind })),
+            wiring = rel(graphs.flatMap { it.wiring }, { it.copy(applications = emptyList()) }, { r, a -> r.copy(applications = a) })
+                .sortedWith(compareBy({ it.target }, { it.kind }, { it.component })),
             overrides = rel(graphs.flatMap { it.overrides }, { it.copy(applications = emptyList()) }, { r, a -> r.copy(applications = a) })
                 .sortedWith(compareBy({ it.iface }, { it.impl })),
             errorCodes = nodes(graphs.flatMap { it.errorCodes }, { it.id }, compareBy { it.code == null }),
@@ -46,6 +48,7 @@ object GraphMerger {
 
     private fun appsOf(r: Any?): List<String> = when (r) {
         is CallOut -> r.applications
+        is WiringOut -> r.applications
         is OverrideOut -> r.applications
         is ThrowsOut -> r.applications
         is ThrowsExceptionOut -> r.applications

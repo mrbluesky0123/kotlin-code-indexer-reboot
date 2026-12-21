@@ -30,6 +30,13 @@ class FixtureGoldenTest {
     }
 
     private fun Graph.call(from: String, to: String) = calls.firstOrNull { it.from == from && it.to == to }
+    private fun Graph.wired(target: String, component: String) = wiring.singleOrNull { it.target == target && it.component == component }
+    private fun Graph.assertWired(target: String, component: String, kind: String) {
+        val w = wired(target, component) ?: fail("wiring 없음: $target -> $component\n실제: ${wiring.filter { it.target == target }.map { it.component }}")
+        assertEquals(kind, w.kind)
+        assertTrue(calls.none { it.from == target && it.to == component }, "wiring 이 calls 에도 들어감: $target -> $component")
+    }
+
     private fun Graph.assertCall(from: String, to: String, kind: String = "CALL", async: Boolean? = null) {
         val c = call(from, to) ?: fail("호출 엣지 없음: $from -> $to\n실제: ${calls.filter { it.from == from }.map { it.to }}")
         assertEquals(kind, c.kind, "$from -> $to kind")
@@ -305,12 +312,12 @@ class FixtureGoldenTest {
 
         @Test
         fun `인터셉터는 addPathPatterns 와 excludePathPatterns 대로 핸들러에 붙는다`() {
-            g.assertCall(create, auth, "INTERCEPTOR")
-            g.assertCall(cancel, auth, "INTERCEPTOR")
-            assertTrue(g.call(health, auth) == null, "health 는 excludePathPatterns 로 빠져야 함")
-            g.assertCall(cancel, audit, "INTERCEPTOR")   // new AuditInterceptor() + listOf("/api/v1/orders/*/cancel")
-            assertTrue(g.call(create, audit) == null, "audit 은 cancel 경로에만")
-            assertEquals("/api/**", g.call(create, auth)!!.detail?.get("pattern"))
+            g.assertWired(create, auth, "INTERCEPTOR")
+            g.assertWired(cancel, auth, "INTERCEPTOR")
+            assertTrue(g.wired(health, auth) == null, "health 는 excludePathPatterns 로 빠져야 함")
+            g.assertWired(cancel, audit, "INTERCEPTOR")   // new AuditInterceptor() + listOf("/api/v1/orders/*/cancel")
+            assertTrue(g.wired(create, audit) == null, "audit 은 cancel 경로에만")
+            assertEquals("/api/**", g.wired(create, auth)!!.pattern)
         }
 
         @Test
@@ -321,19 +328,20 @@ class FixtureGoldenTest {
         @Test
         fun `필터는 컴포넌트면 전체, FilterRegistrationBean 이면 urlPatterns 대로`() {
             for (h in listOf(create, cancel, health)) {
-                g.assertCall(h, reqId, "FILTER")
-                g.assertCall(h, trace, "FILTER")
+                g.assertWired(h, reqId, "FILTER")
+                g.assertWired(h, trace, "FILTER")
             }
-            assertEquals("/api/*", g.call(create, trace)!!.detail?.get("pattern"))
+            assertEquals("/api/*", g.wired(create, trace)!!.pattern)
         }
 
         @Test
         fun `Aspect 는 어노테이션 바인딩, 이름 있는 포인트컷, 부정 조합을 해석한다`() {
-            g.assertCall(cancel, loginAdvice, "ASPECT")
-            assertTrue(g.call(create, loginAdvice) == null, "@LoginCheck 없는 create 에는 안 붙음")
-            g.assertCall(PLACE, logAdvice, "ASPECT")
-            g.assertCall(CANCEL, logAdvice, "ASPECT")
-            assertTrue(g.calls.none { it.to == logAdvice && it.from.startsWith(ctl) }, "컨트롤러는 app..*Service 가 아님")
+            g.assertWired(cancel, loginAdvice, "ASPECT")
+            g.wired(cancel, loginAdvice)!!.let { assertEquals("Around", it.advice); assertEquals(null, it.pattern); assertEquals("$P.web.LoginCheckAspect", it.componentClass) }
+            assertTrue(g.wired(create, loginAdvice) == null, "@LoginCheck 없는 create 에는 안 붙음")
+            g.assertWired(PLACE, logAdvice, "ASPECT")
+            g.assertWired(CANCEL, logAdvice, "ASPECT")
+            assertTrue(g.wiring.none { it.component == logAdvice && it.target.startsWith(ctl) }, "컨트롤러는 app..*Service 가 아님")
             assertTrue(g.unresolved.none { it.kind.startsWith("POINTCUT") }, "포인트컷 미해결: ${g.unresolved}")
         }
 

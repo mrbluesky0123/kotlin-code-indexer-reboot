@@ -216,7 +216,7 @@ object Report {
         appendLine("| HTTP 포트 IN/OUT | ${g.ports.count { it.kind == "HTTP" && it.dir == "IN" }} / ${g.ports.count { it.kind == "HTTP" && it.dir == "OUT" }} |")
         appendLine("| Kafka 포트 IN/OUT | ${g.ports.count { it.kind == "KAFKA" && it.dir == "IN" }} / ${g.ports.count { it.kind == "KAFKA" && it.dir == "OUT" }} |")
         appendLine("| @Scheduled 진입점 | ${g.ports.count { it.kind == "SCHEDULED" }} |")
-        appendLine("| 인터셉터 / 필터 / Aspect 엣지 | ${g.calls.count { it.kind == "INTERCEPTOR" }} / ${g.calls.count { it.kind == "FILTER" }} / ${g.calls.count { it.kind == "ASPECT" }} |")
+        appendLine("| 인터셉터 / 필터 / Aspect 엣지 | ${g.wiring.count { it.kind == "INTERCEPTOR" }} / ${g.wiring.count { it.kind == "FILTER" }} / ${g.wiring.count { it.kind == "ASPECT" }} |")
         appendLine("| 엔티티 접근 (Spring Data / QueryDSL) | ${g.entityAccess.count { it.via == "SPRING_DATA" }} / ${g.entityAccess.count { it.via == "QUERYDSL" }} |")
         appendLine("| 미해결 | ${g.unresolved.size} |")
         if (g.unresolved.isNotEmpty()) {

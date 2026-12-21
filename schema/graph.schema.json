@@ -5,7 +5,7 @@
   "description": "레포(프로젝트) 하나 = 파일 하나. 모든 필드는 항상 존재하고, 값이 없으면 null. 노드(classes/functions/errorCodes/repositories)는 id 로 유일. 관계에는 applications(이 관계가 성립하는 앱 이름들)가 붙는다.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "project", "gitSha", "indexedAt", "indexerVersion", "applications", "classes", "functions", "calls", "overrides",
+  "required": ["schemaVersion", "project", "gitSha", "indexedAt", "indexerVersion", "applications", "classes", "functions", "calls", "wiring", "overrides",
                "errorCodes", "throws", "throwsException", "exceptionHandlers", "repositories", "entityAccess", "ports", "unresolved"],
   "properties": {
     "schemaVersion": { "const": 2 },
@@ -16,7 +16,8 @@
     "applications": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/application" } },
     "classes": { "type": "array", "items": { "$ref": "#/$defs/class" } },
     "functions": { "type": "array", "items": { "$ref": "#/$defs/function" } },
-    "calls": { "type": "array", "items": { "$ref": "#/$defs/call" } },
+    "calls": { "type": "array", "items": { "$ref": "#/$defs/call" }, "description": "코드에 적힌 실제 호출" },
+    "wiring": { "type": "array", "items": { "$ref": "#/$defs/wiring" }, "description": "Spring 이 끼워 넣는 것 (인터셉터·필터·AOP). 호출이 아님. Neo4j: (target)-[:APPLIES]->(component)" },
     "overrides": { "type": "array", "items": { "$ref": "#/$defs/override" } },
     "errorCodes": { "type": "array", "items": { "$ref": "#/$defs/errorCode" } },
     "throws": { "type": "array", "items": { "$ref": "#/$defs/throws" } },
@@ -86,9 +87,9 @@
       "properties": {
         "from": { "$ref": "#/$defs/fnId" },
         "to": { "$ref": "#/$defs/fnId" },
-        "kind": { "enum": ["CALL", "INLINE", "SPRING_EVENT", "INTERCEPTOR", "FILTER", "ASPECT"] },
+        "kind": { "enum": ["CALL", "INLINE", "SPRING_EVENT"] },
         "async": { "type": "boolean" },
-        "line": { "type": ["integer", "null"], "description": "호출문이 있는 줄. INTERCEPTOR/FILTER/ASPECT 는 코드에 호출문이 없으므로 항상 null" },
+        "line": { "type": ["integer", "null"], "description": "호출문이 있는 줄 (디버그 정보가 없으면 null)" },
         "detail": { "type": ["object", "null"] },
         "applications": { "$ref": "#/$defs/apps" }
       },
@@ -96,11 +97,28 @@
         { "if": { "properties": { "kind": { "enum": ["CALL", "INLINE"] } } },
           "then": { "properties": { "detail": { "type": "null" } } } },
         { "if": { "properties": { "kind": { "const": "SPRING_EVENT" } } },
-          "then": { "properties": { "detail": { "type": "object", "required": ["eventType", "phase"] } } } },
+          "then": { "properties": { "detail": { "type": "object", "required": ["eventType", "phase"] } } } }
+      ]
+    },
+    "wiring": {
+      "type": "object", "additionalProperties": false,
+      "required": ["target", "component", "kind", "componentClass", "phase", "pattern", "advice", "pointcut", "applications"],
+      "properties": {
+        "target": { "$ref": "#/$defs/fnId", "description": "INTERCEPTOR·FILTER: URL 이 매핑된 컨트롤러 함수 / ASPECT: 포인트컷에 걸린 함수" },
+        "component": { "$ref": "#/$defs/fnId", "description": "끼워 넣어지는 함수: preHandle·doFilter·어드바이스" },
+        "kind": { "enum": ["INTERCEPTOR", "FILTER", "ASPECT"] },
+        "componentClass": { "type": "string" },
+        "phase": { "type": ["string", "null"] },
+        "pattern": { "type": ["string", "null"] },
+        "advice": { "type": ["string", "null"] },
+        "pointcut": { "type": ["string", "null"] },
+        "applications": { "$ref": "#/$defs/apps" }
+      },
+      "allOf": [
         { "if": { "properties": { "kind": { "enum": ["INTERCEPTOR", "FILTER"] } } },
-          "then": { "properties": { "line": { "type": "null" }, "detail": { "type": "object", "required": ["component", "phase", "pattern"] } } } },
+          "then": { "properties": { "phase": { "type": "string" }, "pattern": { "type": "string" }, "advice": { "type": "null" }, "pointcut": { "type": "null" } } } },
         { "if": { "properties": { "kind": { "const": "ASPECT" } } },
-          "then": { "properties": { "line": { "type": "null" }, "detail": { "type": "object", "required": ["component", "advice", "pointcut"] } } } }
+          "then": { "properties": { "phase": { "type": "null" }, "pattern": { "type": "null" }, "advice": { "type": "string" }, "pointcut": { "type": "string" } } } }
       ]
     },
     "override": {

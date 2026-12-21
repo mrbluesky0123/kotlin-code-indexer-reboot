@@ -10,7 +10,7 @@ package kci.output
  *                 DB 접근(entityAccess) 중 하나에 닿는 공통 함수만. (기본값)
  *
  * 공통 jar 안의 진입점(IN 포트)·@ExceptionHandler 함수는 어느 모드든 남긴다.
- * "닿는다" 의 엣지 = calls(모든 kind) + overrides(인터페이스 → 구현).
+ * "닿는다" 의 엣지 = calls(모든 kind) + wiring(대상 → 인터셉터·필터·어드바이스) + overrides(인터페이스 → 구현).
  */
 enum class LibMode { ALL, USED, MEANINGFUL;
     companion object { fun of(s: String?) = when (s?.lowercase()) { null, "", "meaningful" -> MEANINGFUL; "used" -> USED; "all" -> ALL
@@ -29,6 +29,7 @@ object LibPruner {
         val up = HashMap<String, MutableList<String>>()
         fun edge(a: String, b: String) { down.getOrPut(a) { mutableListOf() } += b; up.getOrPut(b) { mutableListOf() } += a }
         g.calls.forEach { edge(it.from, it.to) }
+        g.wiring.forEach { edge(it.target, it.component) }
         g.overrides.forEach { edge(it.iface, it.impl) }
 
         val anchors = (g.ports.filter { it.dir == "IN" }.map { it.fn } + g.exceptionHandlers.map { it.fn }).toSet()
@@ -70,6 +71,7 @@ object LibPruner {
 
         return Result(g.copy(
             classes = classes, functions = functions, calls = calls,
+            wiring = g.wiring.filter { it.target !in drop && it.component !in drop },
             overrides = g.overrides.filter { it.iface !in drop && it.impl !in drop },
             errorCodes = errorCodes, throws = throws, throwsException = throwsEx, exceptionHandlers = handlers,
             repositories = repos, entityAccess = access, ports = ports,

@@ -82,7 +82,8 @@ HTML 이 너무 크면 `view --no-source` 로 함수 소스를 빼고 만든다 
 |---|---|---|
 | `applications` | `@SpringBootApplication` 하나 | `mainClass`·`module` 은 레포에 앱이 없어 전체를 한 앱으로 봤을 때만 `null` |
 | `classes` / `functions` | 노드 | `module` 은 `origin=project` 일 때만. `file`·`lines`·`source`·`kdoc` 은 소스를 찾았을 때만 (`declared=false` 면 항상 `null`). `suspend` 는 suspend 일 때만 `true` |
-| `calls` | 함수 → 함수 | `CALL`·`INLINE`: `detail=null` / `SPRING_EVENT`: `detail{eventType,phase}` / `INTERCEPTOR`·`FILTER`: `line=null`, `detail{component,phase,pattern}` / `ASPECT`: `line=null`, `detail{component,advice,pointcut}` |
+| `calls` | 함수 → 함수 (코드에 적힌 실제 호출만) | `CALL`·`INLINE`: `detail=null` / `SPRING_EVENT`: `detail{eventType,phase}` |
+| `wiring` | 대상 함수 → 끼워 넣어지는 함수 (**호출 아님**) | `INTERCEPTOR`·`FILTER`: `target`=컨트롤러 함수, `component`=preHandle·doFilter…, `phase`·`pattern` 있음, `advice`·`pointcut=null` / `ASPECT`: `target`=포인트컷에 걸린 함수, `component`=어드바이스, `advice`·`pointcut` 있음, `phase`·`pattern=null` |
 | `overrides` | 인터페이스 함수 → 구현 함수 | `qualifier` 는 `@Qualifier` 가 있을 때만 |
 | `throws` | 함수 → 오류코드 | `via=direct`: `exception` 있음, `viaFunction=null` / `via=helper`: `viaFunction` 있음, `exception=null` |
 | `throwsException` | 함수 → 예외 타입 | `line` 은 줄 정보가 있을 때만 |
@@ -107,11 +108,13 @@ v1(서비스 하나 = 파일 하나, `service` 필드) 파일도 뷰어는 계�
 | Kafka 포트 | `KafkaTemplate.send` = OUT (래퍼 함수를 거쳐도 실제 호출자로 기록), `@KafkaListener`/`@KafkaHandler` = IN |
 | Spring 이벤트 | `publishEvent(X)` → `@EventListener`/`@TransactionalEventListener(X)` (phase 기록) |
 | 엔티티 접근 | Spring Data 리포지토리 호출을 READ/WRITE 로 |
-| 인터셉터 (`kind=INTERCEPTOR`) | `WebMvcConfigurer.addInterceptors` 의 `addPathPatterns`/`excludePathPatterns` 를 읽어 해당 경로의 컨트롤러 메서드 → `preHandle`/`postHandle`/`afterCompletion` |
-| 필터 (`kind=FILTER`) | `@Component` 필터는 모든 API, `FilterRegistrationBean.addUrlPatterns`·`@WebFilter(urlPatterns)` 는 그 경로만 → `doFilter`/`doFilterInternal`/`filter` |
-| AOP (`kind=ASPECT`) | 포인트컷에 걸리는 함수 → 어드바이스. `@annotation`(바인딩 포함)·`@within`·`within`·`execution`·이름 있는 `@Pointcut`·`&& \|\| !` |
+| 인터셉터 (`wiring.kind=INTERCEPTOR`) | `WebMvcConfigurer.addInterceptors` 의 `addPathPatterns`/`excludePathPatterns` 를 읽어 해당 경로의 컨트롤러 메서드 → `preHandle`/`postHandle`/`afterCompletion` |
+| 필터 (`wiring.kind=FILTER`) | `@Component` 필터는 모든 API, `FilterRegistrationBean.addUrlPatterns`·`@WebFilter(urlPatterns)` 는 그 경로만 → `doFilter`/`doFilterInternal`/`filter` |
+| AOP (`wiring.kind=ASPECT`) | 포인트컷에 걸리는 함수 → 어드바이스. `@annotation`(바인딩 포함)·`@within`·`within`·`execution`·이름 있는 `@Pointcut`·`&& \|\| !` |
 | 스케줄러 | `@Scheduled` 메서드 = IN 포트 `kind=SCHEDULED` (`schedule=cron:...`) |
 | 소스 | 함수마다 어노테이션·KDoc·본문 전체 원문 (`source`), 클래스 선언부 |
+
+인터셉터·필터·AOP 는 코드에서 부르는 게 아니라 Spring 이 실행 앞뒤에 끼워 넣는 것이라 `calls` 가 아닌 `wiring` 에 둔다. Neo4j 에서는 `(target)-[:APPLIES {kind}]->(component)` 처럼 `CALLS` 와 다른 관계로 넣고, "이 API 수행 시 나는 오류코드" 를 찾을 때는 `[:CALLS|APPLIES*]` 로 함께 따라가야 인터셉터·필터·AOP 에서 던지는 오류가 잡힌다.
 
 서비스 간 연결은 인덱서가 하지 않는다. 각 서비스는 자기 `ports` 만 내보내고, **서버의 Linker 가 같은 키끼리 잇는다** (아래 참고).
 

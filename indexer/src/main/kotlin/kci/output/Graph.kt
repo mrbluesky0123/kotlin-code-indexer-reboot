@@ -5,7 +5,8 @@ package kci.output
  *
  *  - [applications] : 레포 안의 @SpringBootApplication 마다 하나. 그래프의 루트.
  *  - 노드([classes], [functions], [errorCodes], [repositories]) 는 id 로 하나씩만 있다. 여러 앱이 같은 공통 모듈 함수를 쓰면 노드는 하나.
- *  - 관계([calls], [throws], [ports] ...) 에는 `applications` 가 붙는다: 이 관계가 어느 앱(들)에서 성립하는가.
+ *  - [calls] 는 코드에 적힌 실제 호출만. 인터셉터·필터·AOP 처럼 Spring 이 끼워 넣는 것은 호출이 아니므로 [wiring] 에 따로 둔다.
+ *  - 관계([calls], [wiring], [throws], [ports] ...) 에는 `applications` 가 붙는다: 이 관계가 어느 앱(들)에서 성립하는가.
  *    구현체 선택, 인터셉터·필터·AOP, 설정값(@Value) 해석은 앱마다 다를 수 있어서다.
  *  - 모든 필드는 항상 출력된다. 값이 없으면 null (필드를 빼지 않는다). 규칙은 schema/graph.schema.json.
  *
@@ -21,6 +22,7 @@ data class Graph(
     val classes: List<ClassOut>,
     val functions: List<FunctionOut>,
     val calls: List<CallOut>,
+    val wiring: List<WiringOut>,
     val overrides: List<OverrideOut>,
     val errorCodes: List<ErrorCodeOut>,
     val throws: List<ThrowsOut>,
@@ -74,10 +76,29 @@ data class FunctionOut(
 data class CallOut(
     val from: String,
     val to: String,
-    val kind: String,                 // CALL | INLINE | SPRING_EVENT | INTERCEPTOR | FILTER | ASPECT
+    val kind: String,                 // CALL | INLINE | SPRING_EVENT
     val async: Boolean,
     val line: Int?,
     val detail: Map<String, Any?>? = null,
+    val applications: List<String> = emptyList(),
+)
+
+/**
+ * Spring 이 [target] 함수 실행에 [component] 함수를 끼워 넣는다 (호출 아님). Neo4j: (target)-[:APPLIES {kind}]->(component).
+ *  - INTERCEPTOR : [target] = URL 이 매핑된 컨트롤러 함수, [component] = preHandle/postHandle/afterCompletion, [pattern] = 걸린 경로 패턴
+ *  - FILTER      : [target] = 컨트롤러 함수, [component] = doFilter/doFilterInternal, [pattern] = url-pattern
+ *  - ASPECT      : [target] = 포인트컷에 걸린 함수, [component] = 어드바이스 함수, [advice] = Before/Around/..., [pointcut] = 식
+ * "이 API 수행 시 나는 오류" 를 찾을 때는 calls 와 함께 이것도 따라가야 인터셉터·필터·AOP 에서 던지는 오류가 잡힌다.
+ */
+data class WiringOut(
+    val target: String,
+    val component: String,
+    val kind: String,                 // INTERCEPTOR | FILTER | ASPECT
+    val componentClass: String,
+    val phase: String?,               // INTERCEPTOR·FILTER: 메서드 이름 / ASPECT: null
+    val pattern: String?,             // INTERCEPTOR·FILTER: 걸린 경로 패턴 / ASPECT: null
+    val advice: String?,              // ASPECT: Before | After | AfterReturning | AfterThrowing | Around / 그 외 null
+    val pointcut: String?,            // ASPECT: 포인트컷 식 / 그 외 null
     val applications: List<String> = emptyList(),
 )
 
