@@ -10,6 +10,7 @@ package kci.output
  *                 DB 접근(entityAccess) 중 하나에 닿는 공통 함수만. (기본값)
  *
  * 공통 jar 안의 진입점(IN 포트)·@ExceptionHandler 함수는 어느 모드든 남긴다.
+ * MEANINGFUL 의 목적지 = 오류코드·예외·OUT 포트·엔티티 접근, 그리고 앱 코드(공통 인터페이스 → 앱 구현체로 돌아오는 경로를 끊지 않도록).
  * "닿는다" 의 엣지 = calls(모든 kind) + wiring(대상 → 인터셉터·필터·어드바이스) + overrides(인터페이스 → 구현).
  */
 enum class LibMode { ALL, USED, MEANINGFUL;
@@ -38,8 +39,11 @@ object LibPruner {
         val used = bfs(g.functions.filter { !it.origin.startsWith("lib:") }.map { it.id } + anchors, down)
         val keep: Set<String> = if (mode == LibMode.USED) used else {
             // 거꾸로: 의미 있는 지점에서 올라가며 닿는 함수
+            // 앱 코드(project 함수)도 목적지로 본다: 공통 jar 의 인터페이스·추상 함수를 거쳐 다시 앱 구현체로 내려가는
+            // 경우(예: 공통 모듈이 정의한 Hook 인터페이스 → 서비스의 구현체), 그 공통 함수를 지우면 호출 흐름이 끊긴다.
             val sinks = g.throws.map { it.from } + g.throwsException.map { it.from } +
-                g.ports.filter { it.dir == "OUT" }.map { it.fn } + g.entityAccess.map { it.from }
+                g.ports.filter { it.dir == "OUT" }.map { it.fn } + g.entityAccess.map { it.from } +
+                g.functions.filter { !it.origin.startsWith("lib:") }.map { it.id }
             used intersect bfs(sinks, up)
         }
         val drop = isLib.filter { it !in keep && it !in anchors }.toSet()

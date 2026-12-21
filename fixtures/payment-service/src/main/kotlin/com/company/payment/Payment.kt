@@ -1,6 +1,7 @@
 package com.company.payment
 
 import com.company.common.CommonErrorCode
+import com.company.common.PaymentHook
 import com.company.common.failCommon
 import com.company.common.maskCard
 import com.company.common.requireAmount
@@ -28,9 +29,15 @@ class PaymentController(private val paymentService: PaymentService) {
 }
 
 @Service
-class PaymentService {
+class PaymentAuditHook : PaymentHook {
+    override fun onPaid(orderId: Long) { println("paid $orderId") }
+}
+
+@Service
+class PaymentService(private val hook: PaymentHook) {
     fun pay(orderId: Long, amount: Long): PayResponse {
         requireAmount(amount)
+        hook.onPaid(orderId)
         println("card ${"1234567812345678".maskCard()}")
         if (amount > 5_000_000) throw PaymentException(PaymentErrorCode.PAYMENT_DECLINED)
         if (!pgAvailable()) failCommon(CommonErrorCode.EXTERNAL_TIMEOUT)

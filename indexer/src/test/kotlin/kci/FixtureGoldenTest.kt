@@ -484,10 +484,19 @@ class FixtureGoldenTest {
         fun `meaningful - 오류코드에 닿는 공통 함수만 남고 유틸과 안 쓰는 함수는 빠진다`() {
             val g = graph("payment-service")   // 기본값 = meaningful
             val lib = g.functions.filter { it.origin.startsWith("lib:") }.map { it.id }.toSet()
-            assertEquals(setOf("com.company.common.CommonKt#failCommon(com.company.common.CommonErrorCode)", "$ext#requireAmount(long)"), lib)
+            assertEquals(setOf("com.company.common.CommonKt#failCommon(com.company.common.CommonErrorCode)", "$ext#requireAmount(long)",
+                "com.company.common.PaymentHook#onPaid(long)"), lib)
             assertTrue(g.calls.any { it.from == pay && it.to == "$ext#requireAmount(long)" })
             assertTrue(g.calls.none { it.to.contains("maskCard") }, "유틸 호출 엣지도 빠져야 함")
             assertTrue(g.throws.any { it.from == "$ext#requireAmount(long)" && it.errorCode.endsWith("#EXTERNAL_TIMEOUT") })
+        }
+
+        @Test
+        fun `meaningful - 공통 인터페이스를 거쳐 앱 구현체로 가는 흐름은 끊지 않는다`() {
+            val g = graph("payment-service")
+            val hook = "com.company.common.PaymentHook#onPaid(long)"
+            g.assertCall(pay, hook)
+            assertTrue(g.overrides.any { it.iface == hook && it.impl == "com.company.payment.PaymentAuditHook#onPaid(long)" }, "${g.overrides}")
         }
 
         @Test
