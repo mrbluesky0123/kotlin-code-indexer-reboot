@@ -361,7 +361,7 @@ class Indexer(
             val feignNameResolved = feignName?.let { config.resolve(it) }
             val feignUrl = feign?.string("url")?.let { config.resolve(it) ?: it }
             val feignPath = feign?.string("path")?.let { resolveOrRaw(it) }
-            if (feign != null && feignNameResolved == null) unresolved += UnresolvedOut(c.name.toFqn(), "FEIGN_NAME", feignName ?: "", "FeignClient name 을 해석하지 못함")
+            if (feign != null && feignNameResolved == null) unresolved += UnresolvedOut(c.name.toFqn(), "FEIGN_NAME", feignName ?: "", "FeignClient name 을 해석하지 못함" + missingNote(feignName))
 
             for (m in c.node.methods) {
                 val manns = m.anns()
@@ -653,7 +653,7 @@ class Indexer(
         val msg = u.payload.firstNotNullOfOrNull { it.typeName() }?.let { messageType(it) }
         val topics = u.topic.map { topicOf(it, u.from) }
         return topics.map { (t, conf) ->
-            if (conf == "UNRESOLVED") unresolved += UnresolvedOut(u.from.id, "KAFKA_TOPIC", t.raw, "발행 토픽을 해석하지 못함")
+            if (conf == "UNRESOLVED") unresolved += UnresolvedOut(u.from.id, "KAFKA_TOPIC", t.raw, "발행 토픽을 해석하지 못함" + missingNote(t.raw))
             PortOut("OUT", "KAFKA", u.from.id, topic = t, messageType = msg, viaFunction = u.viaFunction?.id, line = u.line,
                 confidence = if (conf == "EXACT" && msg == null) "PARTIAL" else conf)
         }
@@ -743,7 +743,7 @@ class Indexer(
                 val topics = listener.strings("topics").map { raw0 ->
                     val raw = unSpel(raw0)
                     val r = config.resolve(raw)
-                    if (r == null) unresolved += UnresolvedOut(fn.id, "KAFKA_TOPIC", raw, "수신 토픽을 해석하지 못함")
+                    if (r == null) unresolved += UnresolvedOut(fn.id, "KAFKA_TOPIC", raw, "수신 토픽을 해석하지 못함" + missingNote(raw))
                     TopicOut(r, raw)
                 } + listener.strings("topicPattern").map { TopicOut(config.resolve(unSpel(it)), it, pattern = true) }
                 if (topics.isEmpty()) unresolved += UnresolvedOut(fn.id, "KAFKA_TOPIC", listener.values.toString(), "리스너에 topics/topicPattern 이 없음 (topicPartitions 등)")
@@ -780,6 +780,10 @@ class Indexer(
     }
 
     /** SpEL 로 감싼 placeholder: #{'${x}'} / #{"${x}"} → ${x}. 그 밖의 SpEL(#{@bean.prop}) 은 그대로 (미해결) */
+    /** 미해결 사유에 붙일 "설정값 없음: X" (yml·환경변수·--props 어디에도 없는 키) */
+    private fun missingNote(raw: String?): String = raw?.let { config.missingKeys(it) }?.takeIf { it.isNotEmpty() }
+        ?.let { " — 설정값 없음: ${it.joinToString()} (배포 환경변수라면 --props 로 넣을 수 있음)" } ?: ""
+
     private fun unSpel(raw: String): String {
         val m = Regex("""^#\{\s*['"](.*)['"]\s*}$""").matchEntire(raw.trim()) ?: return raw
         return m.groupValues[1]

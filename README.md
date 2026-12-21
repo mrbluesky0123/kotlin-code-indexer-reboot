@@ -116,6 +116,23 @@ v1(서비스 하나 = 파일 하나, `service` 필드) 파일도 뷰어는 계�
 
 인터셉터·필터·AOP 는 코드에서 부르는 게 아니라 Spring 이 실행 앞뒤에 끼워 넣는 것이라 `calls` 가 아닌 `wiring` 에 둔다. Neo4j 에서는 `(target)-[:APPLIES {kind}]->(component)` 처럼 `CALLS` 와 다른 관계로 넣고, "이 API 수행 시 나는 오류코드" 를 찾을 때는 `[:CALLS|APPLIES*]` 로 함께 따라가야 인터셉터·필터·AOP 에서 던지는 오류가 잡힌다.
 
+### 토픽·URL 이 배포 환경변수에만 있을 때: `--props`
+
+`@KafkaListener(topics = ["${app.kafka.topic.x}"])` 처럼 값을 설정에서 가져오면 인덱서는 그 모듈의 `application*.yml` 에서 찾는다
+(`${A:${B:기본값}}` 중첩, `:기본값` 지원. 어노테이션을 여러 줄로 쓴 건 상관없음 — 바이트코드에는 줄바꿈이 없다).
+값이 배포 때 환경변수·ConfigMap 으로만 들어가면 리포트 미해결 항목에 `설정값 없음: 키` 로 나온다. 그 값을 파일로 알려준다:
+
+```bash
+java -jar indexer.jar \
+  --project-root . \
+  --base-package com.company \
+  --props deploy/prod.env,deploy/kafka.properties
+```
+
+- 형식: `.env`(`KEY=VALUE` 줄, `export` 허용) / `.properties` / `.yml`. 여러 개는 콤마로.
+- 키는 property 이름(`app.kafka.topic.x`)이나 환경변수 이름(`APP_KAFKA_TOPIC_X`) 둘 다 된다 (Spring 규칙).
+- yml 값보다 우선한다. 인덱서를 돌리는 CI 의 환경변수는 일부러 보지 않는다 (배포 환경과 달라 틀린 값으로 이어질 수 있어서).
+
 ### 함수가 안 이어질 때: `--explain`
 
 ```bash

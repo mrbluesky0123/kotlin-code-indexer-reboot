@@ -45,6 +45,8 @@ Kotlin 호출 그래프 인덱서 — 컴파일된 .class 를 읽어 graph.json 
                              all               전부 (안 쓰는 함수 포함)
   --explain <이름>         그 이름이 들어간 함수(예: OrderService#cancel) 안의 호출이 연결됐는지, 빠졌으면 이유를
                            화면과 <report>-explain.txt 에 적는다. 함수가 안 이어질 때 원인 확인용
+  --props <files>          설정값 보충 (콤마 구분): .properties / .yml / .env(KEY=VALUE). 배포 때 환경변수·ConfigMap 으로
+                           넣는 값(토픽·서비스 URL 등)을 인덱싱 때 알려준다. yml 보다 우선. 환경변수 이름 그대로 써도 됨
   --extra-source <dirs>    추가 소스 루트(콤마 구분). 사내 공통 모듈 소스처럼 이 서비스 밖에 있는 src/main/kotlin
 """
 
@@ -52,7 +54,7 @@ Kotlin 호출 그래프 인덱서 — 컴파일된 .class 를 읽어 graph.json 
 val BUILD: String = object {}.javaClass.getResource("/kci/build.txt")?.readText()?.trim()?.ifEmpty { null } ?: "dev"
 val INDEXER_VERSION = "0.1.0+$BUILD"
 private val KNOWN_OPTIONS = setOf("help", "project-root", "project", "base-package", "service", "boot-jar", "git-sha", "out", "report",
-    "no-source", "html", "lib-functions", "extra-source", "explain")
+    "no-source", "html", "lib-functions", "extra-source", "explain", "props")
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "view") { view(args.drop(1)); return }
@@ -72,6 +74,7 @@ fun main(args: Array<String>) {
     val (graph, info) = try {
         runIndex(root, basePackages, opts["service"], withSource = "no-source" !in opts, project = opts["project"],
             libMode = LibMode.of(opts["lib-functions"]),
+            props = Config.loadProps(opts["props"]?.split(',')?.map { File(it.trim()) }?.onEach { require(it.isFile) { "--props 파일 없음: $it" } }.orEmpty()),
             bootJar = opts["boot-jar"]?.let { File(it) }, gitSha = opts["git-sha"] ?: System.getenv("CI_COMMIT_SHA"),
             extraSources = opts["extra-source"]?.split(',')?.map { File(it.trim()).absoluteFile.normalize() }.orEmpty())
     } catch (e: IllegalStateException) {
@@ -166,6 +169,7 @@ fun runIndex(
     extraSources: List<File> = emptyList(),
     project: String? = null,
     libMode: LibMode = LibMode.MEANINGFUL,
+    props: Map<String, String> = emptyMap(),
 ): Pair<Graph, RunInfo> {
     val specs = ProjectScanner.apps(root, listOfNotNull(bootJar))
     check(specs.any { s -> s.modules.isNotEmpty() }) { "build/classes/kotlin/main 을 찾지 못했습니다. 먼저 ./gradlew bootJar 를 실행하세요. root=$root" }
@@ -177,7 +181,7 @@ fun runIndex(
         spec.modules.forEach { m -> m.classDirs.forEach { repo.loadProjectDir(it, m.name) } }
         spec.modules.forEach { m -> m.generatedClassDirs.forEach { repo.loadHeaderDir(it) } }
         spec.bootJars.forEach { runCatching { repo.loadBootJar(it) }.onFailure { e -> System.err.println("[indexer] bootJar 읽기 실패 ${it.name}: ${e.message}") } }
-        val config = Config.load(spec.modules.flatMap { it.resources })   // 앱 모듈 설정이 먼저(우선)
+        val config = Config.load(spec.modules.flatMap { it.resources }, props)   // 앱 모듈 설정이 먼저(우선), --props 가 최우선
         val (name, serviceName, nameNote) = nm
         val srcRoots = spec.modules.flatMap { it.sourceRoots } + extraSources.filter { it.isDirectory }
         val sources = if (withSource) SourceMapper(root, srcRoots) else null
