@@ -179,11 +179,13 @@ function build(key,graphs){
   if(!m){const c=IN.filter(i=>!(i.p.applications||[]).some(a=>(p.applications||[]).includes(a))&&same(i)&&p.path.endsWith(i.p.path)&&i.p.path.length>1).sort((a,b)=>b.p.path.length-a.p.path.length);if(c.length){m=c[0];rule='SUFFIX via '+(p.targetService||'?')}}
   if(m){addE(n.id,m.n.id,'http',p.method+' '+p.path+(rule==='EXACT'?'':' · '+rule),{rule});links.push('http')}else broken.push(p)}
  const outs=port('OUT','KAFKA'),ins=port('IN','KAFKA');
- for(const v of new Set([...outs,...ins].map(x=>x.p.topic?.value).filter(Boolean))){
-  const id='topic:'+v;N.set(id,{id,type:'topic',svc:'kafka',name:v});
-  const pr=outs.filter(x=>x.p.topic.value===v);
+ // 토픽 이름이 키. 값을 못 푼 토픽은 원문(${...})을 이름으로 '미해결' 토픽 노드를 만든다 — 연결이 통째로 사라지지 않게
+ const tk=x=>x.p.topic?.value||(x.p.topic?.raw?'? '+x.p.topic.raw:null);
+ for(const v of new Set([...outs,...ins].map(tk).filter(Boolean))){
+  const id='topic:'+v;N.set(id,{id,type:'topic',svc:'kafka',name:v,unresolved:v.startsWith('? ')});
+  const pr=outs.filter(x=>tk(x)===v);
   for(const {n,p} of pr)addE(n.id,id,'kafka',p.messageType?.simpleName||'');
-  for(const {n,p} of ins.filter(x=>x.p.topic.value===v)){const mt=p.messageType;const f=JSON.stringify([...(mt?.fields||[])].sort());
+  for(const {n,p} of ins.filter(x=>tk(x)===v)){const mt=p.messageType;const f=JSON.stringify([...(mt?.fields||[])].sort());
    const rule=!pr.length?'producer 없음':pr.some(x=>mt&&x.p.messageType?.simpleName===mt.simpleName)?'TYPE_NAME':pr.some(x=>mt&&JSON.stringify([...(x.p.messageType?.fields||[])].sort())===f)?'TYPE_SHAPE':'TOPIC_ONLY';
    addE(id,n.id,'kafka',rule+(p.group?' · '+p.group:''),{rule,group:p.group});if(pr.length)links.push('kafka')}
  }
@@ -273,7 +275,7 @@ $('pkfirst').onclick=()=>{const n=Math.max(1,Math.min(1000,+$('pkcount').value||
 $('pknone').onclick=()=>{PK.clear();pkList()};
 $('pkgo').onclick=()=>{if(!PK.size)return;pkOpen(false);show([...PK])};
 $('pk').addEventListener('keydown',ev=>{if(ev.key==='Escape')pkOpen(false)});
-const tops=n=>{if(n.type==='topic')return['Kafka topic',n.name];if(n.type==='err')return[n.ec?.code||sn(n.code.split('#')[0]),n.code.split('#')[1]];if(n.type==='tbl')return['테이블',n.name];
+const tops=n=>{if(n.type==='topic')return[n.unresolved?'Kafka topic · 값 미해결':'Kafka topic',n.unresolved?n.name.slice(2):n.name];if(n.type==='err')return[n.ec?.code||sn(n.code.split('#')[0]),n.code.split('#')[1]];if(n.type==='tbl')return['테이블',n.name];
  let p=n.ports[0];const l1=n.role==='entry'?p.method+' '+p.path:n.role==='listener'?(p.kind==='SCHEDULED'?'@Scheduled':'@KafkaListener'):n.role==='client'?(p=n.ports.find(q=>q.dir==='OUT'&&q.kind==='HTTP'),(p.client==='WEBCLIENT'?'WebClient → ':'Feign → ')+(p.targetService||'?')):sn(n.cls);
  return[l1,(n.role==='entry'||n.role==='listener'||n.role==='client'?sn(n.cls)+'.':'')+n.name+'()']};
 function draw(){
@@ -334,7 +336,7 @@ function panel(n,down,up){
   if(n.f?.kdoc)A.append(h('div',{class:'kdoc',text:n.f.kdoc}));
  }
  if(n.type==='err'){const ec=n.ec;if(ec?.message)A.append(h('div',{class:'kdoc',text:ec.message}));A.append(h('div',{class:'file',text:n.code.replace('#','.')}))}
- if(n.type==='topic'){const pr=n.inn,co=n.out;A.append(h('h3',{text:'보내는 쪽'}),h('ul',{class:'l'},pr.map(e=>h('li',null,go(e.s),h('span',{text:e.label||'타입 미상'})))),h('h3',{text:'받는 쪽 · Linker 규칙'}),h('ul',{class:'l'},co.map(e=>h('li',null,go(e.t),h('span',{text:e.label})))))}
+ if(n.type==='topic'){const pr=n.inn,co=n.out;if(n.unresolved)A.append(h('p',{class:'note',text:'토픽 값을 설정에서 못 찾아서 원문 그대로 묶었어요. 배포 환경변수 값이면 인덱싱할 때 --props 로 넣으면 실제 토픽 이름으로 이어집니다.'}));A.append(h('h3',{text:'보내는 쪽'}),h('ul',{class:'l'},pr.map(e=>h('li',null,go(e.s),h('span',{text:e.label||'타입 미상'})))),h('h3',{text:'받는 쪽 · Linker 규칙'}),h('ul',{class:'l'},co.map(e=>h('li',null,go(e.t),h('span',{text:e.label})))))}
  const errs=[...down.keys()].filter(k=>k!==n.id&&G.N.get(k).type==='err');
  if(errs.length){A.append(h('h3',{text:`여기서 닿는 오류코드 ${errs.length}종`}));for(const k of errs.slice(0,40))A.append(errCard(G.N.get(k),trail(down,k)));if(errs.length>40)A.append(h('p',{class:'kick',text:`외 ${errs.length-40}종 (검색으로 오류코드를 직접 찾을 수 있습니다)`}))}
  if(n.type==='err'){A.append(h('h3',{text:'던지는 곳'}),h('ul',{class:'l'},n.inn.map(e=>h('li',null,go(e.s),h('span',{text:sn(e.exception)+(e.via==='helper'?' · 헬퍼':'')})))))}
