@@ -59,6 +59,7 @@ class Indexer(
     private val enumRefs = HashMap<FnKey, MutableSet<V.EnumConst>>()
     private val typeRefs = HashMap<FnKey, MutableSet<String>>()       // 함수 안에서 필드/생성으로 참조한 타입 (QueryDSL Q클래스 판정용)
     private val inlineCalls = mutableListOf<Triple<FnKey, String, Int?>>()   // (from, inline 함수 이름, line)
+    private val inlinedFrom = HashMap<FnKey, MutableSet<String>>()            // from → SMAP 에 적힌, 인라인된 코드의 클래스들
     private val declared = LinkedHashMap<FnKey, Pair<LoadedClass, MethodNode>>()
     private val referenced = LinkedHashMap<FnKey, String?>()                   // 선언 안 됐지만 호출되는 함수 -> 실제 선언 타입
     private val unresolved = mutableListOf<UnresolvedOut>()
@@ -156,8 +157,10 @@ class Indexer(
                 }
                 // inline 함수 호출 흔적: $i$f$<함수명> 지역변수
                 m.localVariables?.filter { it.name.startsWith("\$i\$f\$") }?.forEach { lv ->
+                    if (lv.name == "\$i\$f\$${m.name}") return@forEach   // inline 함수 자기 자신의 표시 변수
                     val ln = lineAt(m, lv.start)
                     inlineCalls += Triple(real, lv.name.removePrefix("\$i\$f\$"), ln)
+                    inlinedFrom.getOrPut(real) { mutableSetOf() } += OwnLines.inlinedClasses(c.node.sourceDebug)
                 }
             }
         }
@@ -172,7 +175,7 @@ class Indexer(
     /** 사람이 작성한 함수인가 (생성자, data class 생성 메서드, 단순 접근자 제외) */
     private fun isUserFunction(c: LoadedClass, m: MethodNode): Boolean {
         if (m.name == "<init>" || m.name == "<clinit>") return false
-        if (m.access and (Opcodes.ACC_SYNTHETIC or Opcodes.ACC_BRIDGE) != 0) return false
+        if (m.access and (Opcodes.ACC_SYNTHETIC or Opcodes.ACC_BRIDGE) != 0 && !norm.isReifiedInline(m)) return false
         if (c.node.access and Opcodes.ACC_ANNOTATION != 0) return false // 어노테이션 속성(value() 등)은 함수가 아님
         if (c.isEnum && m.name in setOf("values", "valueOf", "getEntries")) return false
         if (norm.isNoiseCallee(c.name, m.name, m.desc)) return false
@@ -208,11 +211,20 @@ class Indexer(
             val calleeAsync = repo.classes[callee.owner]?.method(callee.name, callee.desc)?.anns()?.has(SpringTypes.ASYNC) == true
             out += CallOut(cs.from.id, callee.id, "CALL", async = cs.inClass.name in asyncClasses || calleeAsync, line = cs.line)
         }
-        // inline 함수 호출 복원 (프로젝트 안에 같은 이름의 함수가 하나뿐일 때)
+        // inline 함수 호출 복원: 같은 이름 후보 중 SMAP 에 적힌 (인라인된 코드가 온) 클래스의 것. 그래도 여럿이면 버린다.
         val byName = declared.keys.groupBy { it.name }
         for ((from, fnName, line) in inlineCalls) {
-            val target = byName[fnName]?.singleOrNull() ?: continue
-            if (target != from) out += CallOut(from.id, target.id, "INLINE", async = false, line = line)
+            val cands = byName[fnName].orEmpty()
+            val classes = inlinedFrom[from].orEmpty()
+            val target = cands.filter { it.owner in classes }.singleOrNull() ?: cands.singleOrNull()?.takeIf { classes.isEmpty() }
+            if (target == null) {
+                if (Explain.on(from.id)) Explain.log(from.id, line, "inline $fnName", "빠짐: inline 함수 위치를 못 정함 (후보 ${cands.size}개)")
+                continue
+            }
+            if (target != from) {
+                out += CallOut(from.id, target.id, "INLINE", async = false, line = line)
+                if (Explain.on(from.id)) Explain.log(from.id, line, "inline $fnName", "호출 기록(INLINE) → ${Explain.short(target.id)}")
+            }
         }
         return out
     }

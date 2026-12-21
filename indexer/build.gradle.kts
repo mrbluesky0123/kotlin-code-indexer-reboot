@@ -40,8 +40,20 @@ tasks.withType<JavaCompile>().configureEach { options.release.set(17) }
 application { mainClass.set("kci.MainKt") }
 
 // 그래프 뷰어(단일 HTML)를 jar 에 넣는다: --html / view 명령이 데이터를 박아 넣어 graph.html 을 만든다
+// jar 를 만든 커밋을 넣는다: 실행할 때 "빌드 <커밋>" 으로 찍혀서 어떤 jar 인지 확인할 수 있다
+val buildCommit = providers.exec { commandLine("git", "rev-parse", "--short", "HEAD"); isIgnoreExitValue = true }
+    .standardOutput.asText.map { it.trim() }
+val writeBuildInfo by tasks.registering {
+    val out = layout.buildDirectory.file("buildinfo/kci/build.txt")
+    val commit = buildCommit
+    inputs.property("commit", commit)
+    outputs.file(out)
+    doLast { out.get().asFile.apply { parentFile.mkdirs(); writeText(commit.get()) } }
+}
 tasks.processResources {
     from(rootProject.file("viewer/index.html")) { into("kci"); rename { "viewer.html" } }
+    from(writeBuildInfo.map { layout.buildDirectory.dir("buildinfo").get() })
+    dependsOn(writeBuildInfo)
 }
 
 tasks.shadowJar {

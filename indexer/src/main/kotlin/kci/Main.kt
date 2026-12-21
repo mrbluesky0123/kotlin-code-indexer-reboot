@@ -20,7 +20,7 @@ import java.io.File
 import kotlin.system.exitProcess
 
 private const val USAGE = """
-Kotlin 호출 그래프 인덱서 — 컴파일된 .class 를 읽어 graph.json 을 만든다.
+Kotlin 호출 그래프 인덱서 — 컴파일된 .class 를 읽어 graph.json 을 만든다. (빌드 %BUILD%)
 
 사용법:
   java -jar indexer.jar --base-package com.company [옵션]
@@ -48,12 +48,21 @@ Kotlin 호출 그래프 인덱서 — 컴파일된 .class 를 읽어 graph.json 
   --extra-source <dirs>    추가 소스 루트(콤마 구분). 사내 공통 모듈 소스처럼 이 서비스 밖에 있는 src/main/kotlin
 """
 
-const val INDEXER_VERSION = "0.1.0"
+/** jar 를 만든 커밋 (빌드 때 kci/build.txt 로 들어간다). 어떤 jar 로 돌렸는지 확인용. */
+val BUILD: String = object {}.javaClass.getResource("/kci/build.txt")?.readText()?.trim()?.ifEmpty { null } ?: "dev"
+val INDEXER_VERSION = "0.1.0+$BUILD"
+private val KNOWN_OPTIONS = setOf("help", "project-root", "project", "base-package", "service", "boot-jar", "git-sha", "out", "report",
+    "no-source", "html", "lib-functions", "extra-source", "explain")
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "view") { view(args.drop(1)); return }
     val opts = parseArgs(args)
-    if ("help" in opts || "base-package" !in opts) { println(USAGE.trimIndent()); exitProcess(if ("help" in opts) 0 else 2) }
+    val unknown = opts.keys - KNOWN_OPTIONS
+    if (unknown.isNotEmpty()) {
+        System.err.println("[indexer] 모르는 옵션: ${unknown.joinToString { "--$it" }} (빌드 $BUILD — jar 가 오래됐으면 새로 받으세요)")
+        println(USAGE.trimIndent().replace("%BUILD%", BUILD)); exitProcess(2)
+    }
+    if ("help" in opts || "base-package" !in opts) { println(USAGE.trimIndent().replace("%BUILD%", BUILD)); exitProcess(if ("help" in opts) 0 else 2) }
 
     val root = File(opts["project-root"] ?: ".").absoluteFile.normalize()
     val basePackages = opts.getValue("base-package").split(',').map { it.trim().replace('.', '/') + "/" }
@@ -89,7 +98,7 @@ fun main(args: Array<String>) {
         print(text)
         File(report.path.removeSuffix(".md") + "-explain.txt").writeText(text)
     }
-    println("[indexer] $service (앱 ${graph.applications.joinToString { it.name }}): classes=${graph.classes.size} functions=${graph.functions.size} calls=${graph.calls.size} " +
+    println("[indexer] 빌드 $BUILD · $service (앱 ${graph.applications.joinToString { it.name }}): classes=${graph.classes.size} functions=${graph.functions.size} calls=${graph.calls.size} " +
         "ports=${graph.ports.size} throws=${graph.throws.size} unresolved=${graph.unresolved.size} → ${out.path} (${System.currentTimeMillis() - started}ms)")
 }
 

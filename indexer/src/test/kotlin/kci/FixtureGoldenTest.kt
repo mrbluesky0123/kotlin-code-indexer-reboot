@@ -87,6 +87,16 @@ class FixtureGoldenTest {
         }
 
         @Test
+        fun `reified inline 함수는 노드가 되고, inline 호출은 같은 이름의 다른 함수가 아니라 실제 위치로 잇는다`() {
+            val cur = "$ORDER_SERVICE#currentUser()"
+            val inl = "$P.web.RequestContext#valueOf(java.lang.String)"
+            assertTrue(g.functions.any { it.id == inl }, "reified inline 함수 노드 없음")
+            g.assertCall(cur, inl, "INLINE")
+            g.assertCall(cur, "$P.web.LegacyContext#valueOf(java.lang.String)")
+            assertTrue(g.throws.any { it.from == inl && it.errorCode == "$P.error.ErrorCode#USER_NOT_FOUND" }, "inline 함수 안의 throw: ${g.throws.filter { it.from == inl }}")
+        }
+
+        @Test
         fun `Spring 이벤트 발행 → 리스너 연결`() {
             g.assertCall(PLACE, "$P.app.OrderPlacedListener#onPlaced($P.event.OrderPlacedEvent)", kind = "SPRING_EVENT")
             val e = g.call(PLACE, "$P.app.OrderPlacedListener#onPlaced($P.event.OrderPlacedEvent)")!!

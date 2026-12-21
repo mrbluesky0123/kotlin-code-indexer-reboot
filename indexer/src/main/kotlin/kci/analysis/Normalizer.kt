@@ -79,10 +79,18 @@ class Normalizer(private val repo: ClassRepo) {
             return null
         }
         if (m.name.startsWith("access\$")) return null
-        if (m.access and (Opcodes.ACC_BRIDGE or Opcodes.ACC_SYNTHETIC) != 0) return null
+        if (m.access and (Opcodes.ACC_BRIDGE or Opcodes.ACC_SYNTHETIC) != 0 && !isReifiedInline(m)) return null
         if (m.name == "<clinit>") return null
         return FnKey(owner, m.name, m.desc)
     }
+
+    /**
+     * reified 타입 파라미터가 있는 inline 함수: Java 에서 못 부르게 ACC_SYNTHETIC 으로 컴파일되지만 사람이 작성한 함수다.
+     * 자기 본문에 `$i$f$<자기 이름>` 표시 변수가 있다.
+     */
+    fun isReifiedInline(m: MethodNode): Boolean =
+        m.access and Opcodes.ACC_BRIDGE == 0 && m.access and Opcodes.ACC_SYNTHETIC != 0 &&
+            m.localVariables?.any { it.name == "\$i\$f\$${m.name}" } == true
 
     private fun realOfDepth(owner: String, m: MethodNode, depth: Int) = compute(owner, m, depth)
 
@@ -169,6 +177,21 @@ class OwnLines(smap: String?) {
     fun contains(line: Int?): Boolean = line == null || ranges == null || ranges.any { line in it }
 
     companion object {
+        /** SMAP *S Kotlin 의 *F 에 적힌 클래스들 (1번 = 자기 파일 제외): 이 클래스에 인라인된 코드가 온 곳 */
+        fun inlinedClasses(smap: String?): Set<String> {
+            if (smap == null) return emptySet()
+            val lines = smap.lines()
+            val s = lines.indexOf("*S Kotlin").takeIf { it >= 0 } ?: return emptySet()
+            val out = mutableSetOf<String>()
+            var i = s + 2
+            while (i < lines.size && !lines[i].startsWith("*")) {
+                val l = lines[i]
+                if (l.startsWith("+ ") && !l.startsWith("+ 1 ")) lines.getOrNull(i + 1)?.let { out += it.trim(); i++ }
+                i++
+            }
+            return out
+        }
+
         private fun parse(smap: String): List<IntRange>? {
             val lines = smap.lines()
             val s = lines.indexOf("*S Kotlin").takeIf { it >= 0 } ?: return null

@@ -1,5 +1,7 @@
 package com.company.order.app
 
+import com.company.order.web.LegacyContext
+import com.company.order.web.RequestContext
 import com.company.order.client.PayRequest
 import com.company.order.client.PaymentClient
 import com.company.order.domain.Order
@@ -61,6 +63,8 @@ class OrderService(
     }
 
     /** suspend 함수 + 코루틴 람다 정규화 확인용 */
+    fun currentUser(): Long = RequestContext.valueOf<Long>("userId") + LegacyContext.valueOf("x").length
+
     suspend fun warmUp(userId: Long) {
         userRepository.findById(userId)
         CoroutineScope(Dispatchers.IO).launch { orderRepository.count() }
