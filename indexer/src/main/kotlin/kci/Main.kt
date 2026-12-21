@@ -148,7 +148,8 @@ private fun view(args: List<String>) {
 }
 
 /** 앱 하나의 분석 입력/결과 요약 (리포트용). */
-data class AppRun(val app: ApplicationOut, val spec: AppSpec, val classDirs: Int, val bootJars: Int, val sourceRoots: Int, val dropped: Int, val droppedLib: Int)
+data class AppRun(val app: ApplicationOut, val spec: AppSpec, val classDirs: Int, val bootJars: Int, val sourceRoots: Int, val dropped: Int, val droppedLib: Int,
+                  val duplicates: Map<String, List<String>> = emptyMap())
 data class RunInfo(val apps: List<AppRun>, val libMode: LibMode)
 
 /**
@@ -192,7 +193,8 @@ fun runIndex(
         }
         dupNote?.let { System.err.println("[indexer] $name: $it") }
         val notes = listOfNotNull(spec.note, nameNote, dupNote)
-        runs += AppRun(app, if (notes.isEmpty()) spec else spec.copy(note = notes.joinToString(" / ")), spec.modules.sumOf { it.classDirs.size }, spec.bootJars.size, srcRoots.size, indexer.droppedNonFunction, pruned.droppedFunctions)
+        runs += AppRun(app, if (notes.isEmpty()) spec else spec.copy(note = notes.joinToString(" / ")), spec.modules.sumOf { it.classDirs.size }, spec.bootJars.size, srcRoots.size, indexer.droppedNonFunction, pruned.droppedFunctions,
+            repo.duplicates.filterKeys { repo.classes[it]?.origin == "project" }.mapValues { (k, v) -> listOf(repo.classes[k]?.file?.path ?: "?") + v })
     }
     val graph = GraphMerger.merge(project ?: root.name, gitSha, java.time.Instant.now().toString(), INDEXER_VERSION, runs.map { it.app }, graphs)
     return graph to RunInfo(runs, libMode)
@@ -277,6 +279,14 @@ object Report {
             appendLine()
             appendLine("## 미해결 항목 (수동 보완 필요)")
             g.unresolved.forEach { appendLine("- [${it.applications.joinToString()}] `${it.kind}` ${it.fn ?: ""}: `${it.raw}` — ${it.reason}") }
+        }
+        val dups = info.apps.flatMap { r -> r.duplicates.map { (k, v) -> Triple(r.app.name, k, v) } }
+        if (dups.isNotEmpty()) {
+            appendLine()
+            appendLine("## 같은 클래스가 여러 위치에 있음 (${dups.size}건) — 첫 번째(가장 최근 컴파일본)를 읽음")
+            appendLine("남아 있는 옛 build 폴더라면 지우세요. 둘 다 쓰는 모듈이라면 같은 이름 클래스가 두 모듈에 있는 것.")
+            for ((app, k, v) in dups.sortedBy { it.second }.take(500)) appendLine("- [$app] `${k.replace('/', '.')}`: 읽음 ${v.first()} / 안 읽음 ${v.drop(1).joinToString()}")
+            if (dups.size > 500) appendLine("- … 외 ${dups.size - 500}건")
         }
     }
 

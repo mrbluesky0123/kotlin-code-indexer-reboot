@@ -9,7 +9,8 @@ object Explain {
     private val lines = LinkedHashMap<String, Pair<String, Int>>()   // 줄 → (함수, 줄번호) 정렬 키
     var app: String = ""
 
-    fun on(id: String): Boolean = pattern?.let { id.contains(it) } == true
+    /** 콤마로 여러 개: --explain 'MobileIdTokenService#getWalletToken,MobileIdUserService#load' */
+    fun on(id: String): Boolean = pattern?.split(',')?.map { it.trim() }?.any { it.isNotEmpty() && id.contains(it) } == true
     fun log(fromId: String, line: Int?, what: String, result: String) {
         lines.putIfAbsent("[$app] ${short(fromId)} L${line ?: "?"}  $what  →  $result", "$app ${short(fromId)}" to (line ?: Int.MAX_VALUE))
     }

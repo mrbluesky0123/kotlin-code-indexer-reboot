@@ -122,7 +122,7 @@ v1(서비스 하나 = 파일 하나, `service` 필드) 파일도 뷰어는 계�
 java -jar indexer.jar --project-root . --base-package com.company --explain 'OrderService#cancel'
 ```
 
-그 이름이 들어간 함수 안의 사내 패키지 호출을 줄마다 `최종 연결됨` / `빠짐: 이유` 로 화면과 `index-report-explain.txt` 에 적는다.
+그 이름이 들어간 함수(콤마로 여러 개 가능) 안의 사내 패키지 호출을 줄마다 `최종 연결됨` / `빠짐: 이유` 로 화면과 `index-report-explain.txt` 에 적는다.
 이유: 생성자 호출, 단순 getter, 어느 함수 소속인지 못 찾음, 다른 파일에서 인라인된 줄, 부르는 쪽이 함수 노드가 아님, `--lib-functions` 필터 등.
 
 서비스 간 연결은 인덱서가 하지 않는다. 각 서비스는 자기 `ports` 만 내보내고, **서버의 Linker 가 같은 키끼리 잇는다** (아래 참고).
