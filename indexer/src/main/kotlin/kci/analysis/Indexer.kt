@@ -139,6 +139,7 @@ class Indexer(
                     continue
                 }
                 if (!norm.isAnonymous(c) && real == FnKey(c.name, m.name, m.desc) && isUserFunction(c, m)) declared[real] = c to m
+                if (Explain.on(real.id)) explainMethod(c, m, real)
                 val flow = MethodFlow(c.name, m, repo)
                 var line: Int? = null
                 for (insn in m.instructions) {
@@ -164,6 +165,28 @@ class Indexer(
                 }
             }
         }
+    }
+
+    private val explainedClasses = HashSet<String>()
+
+    /** --explain: 읽은 class 파일이 어디 것인지, 오래되지 않았는지, 바이트코드에 실제로 어떤 호출이 있는지. */
+    private fun explainMethod(c: LoadedClass, m: MethodNode, real: FnKey) {
+        val outer = real.owner
+        if (explainedClasses.add(outer)) {
+            val oc = repo.classes[outer] ?: c
+            val f = oc.file
+            val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(java.time.ZoneId.systemDefault())
+            Explain.note("${Explain.short(outer.toFqn())}: 읽은 class = ${f?.path ?: oc.origin}" + (f?.let { " (컴파일 ${fmt.format(java.time.Instant.ofEpochMilli(it.lastModified()))})" } ?: ""))
+            repo.duplicates[outer]?.let { Explain.note("${Explain.short(outer.toFqn())}: 같은 클래스가 다른 곳에도 있음 (안 읽음): ${it.joinToString()}") }
+            val src = sources?.fileFor(outer, oc.node.sourceFile)
+            if (src != null && f != null && src.lastModified() > f.lastModified())
+                Explain.note("${Explain.short(outer.toFqn())}: ⚠ 소스(${src.name})가 class 보다 나중에 수정됨 → 다시 빌드하고 인덱싱하세요")
+        }
+        val calls = m.instructions.toArray().filterIsInstance<MethodInsnNode>()
+            .filter { !it.owner.startsWith("kotlin/jvm/internal/") && !it.owner.startsWith("java/lang/StringBuilder") }
+            .map { "${it.owner.substringAfterLast('/')}.${it.name}" }
+        val where = if (c.name == real.owner && m.name == real.name) "" else " (${c.name.substringAfterLast('/')}.${m.name} 안)"
+        Explain.note("${Explain.short(real.id)}$where: 바이트코드 안의 호출 ${calls.size}개 = ${calls.joinToString()}")
     }
 
     private fun lineAt(m: MethodNode, label: org.objectweb.asm.tree.LabelNode): Int? {

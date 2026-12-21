@@ -10,7 +10,7 @@ import java.util.jar.JarInputStream
 import java.util.zip.ZipFile
 
 /** 분석 대상 클래스 (프로젝트 또는 사내 공통 jar). 코드까지 전부 읽는다. */
-class LoadedClass(val node: ClassNode, val origin: String, val module: String? = null) {
+class LoadedClass(val node: ClassNode, val origin: String, val module: String? = null, val file: java.io.File? = null) {
     val name: String get() = node.name
     val isInterface get() = node.access and Opcodes.ACC_INTERFACE != 0
     val isEnum get() = node.access and Opcodes.ACC_ENUM != 0
@@ -37,7 +37,7 @@ class ClassRepo(private val basePackages: List<String>) {
 
     fun loadProjectDir(dir: File, module: String? = null) {
         dir.walkTopDown().filter { it.isFile && it.extension == "class" }.forEach { f ->
-            f.inputStream().use { addFull(it, "project", module) }
+            f.inputStream().use { addFull(it, "project", module, f) }
         }
     }
 
@@ -68,12 +68,18 @@ class ClassRepo(private val basePackages: List<String>) {
         }
     }
 
-    private fun addFull(input: InputStream, origin: String, module: String? = null) {
+    /** 같은 클래스가 여러 곳에 있을 때 (먼저 읽은 것을 쓰고) 나머지 위치. --explain 에서 알려준다. */
+    val duplicates = HashMap<String, MutableList<String>>()
+
+    private fun addFull(input: InputStream, origin: String, module: String? = null, file: java.io.File? = null) {
         val node = ClassNode()
         ClassReader(input).accept(node, ClassReader.SKIP_FRAMES)
         if (node.name.endsWith("module-info") || node.name.endsWith("package-info")) return
-        if (classes[node.name]?.origin == "project") return
-        classes[node.name] = LoadedClass(node, origin, module)
+        if (classes[node.name]?.origin == "project") {
+            duplicates.getOrPut(node.name) { mutableListOf() } += (file?.path ?: origin)
+            return
+        }
+        classes[node.name] = LoadedClass(node, origin, module, file)
     }
 
     private fun header(cr: ClassReader): ClassHeader {
