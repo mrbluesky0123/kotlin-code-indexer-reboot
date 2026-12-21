@@ -1,5 +1,7 @@
 package kci
 
+import kci.analysis.Explain
+
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import kci.analysis.Indexer
@@ -41,6 +43,8 @@ Kotlin 호출 그래프 인덱서 — 컴파일된 .class 를 읽어 graph.json 
                              meaningful (기본) 앱 코드에서 불리고, 그 아래로 오류코드·예외·외부 호출·DB 접근에 닿는 것만
                              used              앱 코드에서 불리는 것 전부
                              all               전부 (안 쓰는 함수 포함)
+  --explain <이름>         그 이름이 들어간 함수(예: OrderService#cancel) 안의 호출이 연결됐는지, 빠졌으면 이유를
+                           화면과 <report>-explain.txt 에 적는다. 함수가 안 이어질 때 원인 확인용
   --extra-source <dirs>    추가 소스 루트(콤마 구분). 사내 공통 모듈 소스처럼 이 서비스 밖에 있는 src/main/kotlin
 """
 
@@ -54,6 +58,7 @@ fun main(args: Array<String>) {
     val root = File(opts["project-root"] ?: ".").absoluteFile.normalize()
     val basePackages = opts.getValue("base-package").split(',').map { it.trim().replace('.', '/') + "/" }
     val started = System.currentTimeMillis()
+    Explain.pattern = opts["explain"]?.takeIf { it.isNotBlank() }
 
     val (graph, info) = try {
         runIndex(root, basePackages, opts["service"], withSource = "no-source" !in opts, project = opts["project"],
@@ -74,8 +79,40 @@ fun main(args: Array<String>) {
     val report = File(opts["report"] ?: "index-report.md")
     report.writeText(Report.render(graph, info, System.currentTimeMillis() - started))
 
+    if (Explain.pattern != null) {
+        val ex = Explain.all()
+        val text = buildString {
+            appendLine("[explain] '${Explain.pattern}' 이 들어간 함수 안의 호출 (사내 패키지만):")
+            if (ex.isEmpty()) appendLine("  (해당 이름의 함수가 없거나, 그 안에 사내 패키지 호출이 없음)")
+            ex.forEach { appendLine("  $it") }
+        }
+        print(text)
+        File(report.path.removeSuffix(".md") + "-explain.txt").writeText(text)
+    }
     println("[indexer] $service (앱 ${graph.applications.joinToString { it.name }}): classes=${graph.classes.size} functions=${graph.functions.size} calls=${graph.calls.size} " +
         "ports=${graph.ports.size} throws=${graph.throws.size} unresolved=${graph.unresolved.size} → ${out.path} (${System.currentTimeMillis() - started}ms)")
+}
+
+/** --explain: 최종 그래프에 남았는지, 공통 jar 필터로 빠졌는지, 구현체로 이어지는지. */
+private fun explainFinal(raw: Graph, g: Graph, mode: LibMode) {
+    val kept = g.calls.map { it.from to it.to }.toSet()
+    val impls = g.overrides.groupBy({ it.iface }, { it.impl })
+    val matched = raw.functions.filter { Explain.on(it.id) }
+    if (matched.isEmpty()) {
+        val last = Explain.pattern!!.substringAfterLast('.').substringBefore('(')
+        val near = raw.functions.map { it.id }.filter { it.contains(last.substringBefore('#'), ignoreCase = true) }.take(5)
+        Explain.note("이름에 맞는 함수가 없음" + if (near.isNotEmpty()) " (비슷한 것: ${near.joinToString { Explain.short(it) }})" else "")
+        return
+    }
+    for (c in raw.calls.filter { Explain.on(it.from) }) {
+        val to = Explain.short(c.to)
+        if (c.from to c.to in kept) {
+            val im = impls[c.to].orEmpty()
+            Explain.log(c.from, c.line, to, "최종 연결됨" + if (im.isNotEmpty()) " (구현체: ${im.joinToString { Explain.short(it) }})" else "")
+        } else Explain.log(c.from, c.line, to, "빠짐: --lib-functions ${mode.name.lowercase()} 필터 (공통 jar 함수). --lib-functions all 로 확인")
+    }
+    for (w in raw.wiring.filter { Explain.on(it.target) })
+        Explain.log(w.target, null, Explain.short(w.component), "적용(${w.kind}) — 호출이 아니라 wiring")
 }
 
 private const val VIEW_USAGE = "사용법: java -jar indexer.jar view [--out graph.html] [--no-source] a.json b.json ...\n  --no-source  함수 소스를 빼고 그래프만 (파일이 너무 클 때)"
@@ -135,7 +172,10 @@ fun runIndex(
         val srcRoots = spec.modules.flatMap { it.sourceRoots } + extraSources.filter { it.isDirectory }
         val sources = if (withSource) SourceMapper(root, srcRoots) else null
         val indexer = Indexer(repo, config, sources, name, gitSha, INDEXER_VERSION)
-        val pruned = LibPruner.prune(indexer.run(), libMode)   // 사내 공통 jar 함수 거르기 (앱 기준)
+        Explain.app = name
+        val raw = indexer.run()
+        val pruned = LibPruner.prune(raw, libMode)   // 사내 공통 jar 함수 거르기 (앱 기준)
+        if (Explain.pattern != null) explainFinal(raw, pruned.graph, libMode)
         graphs += pruned.graph
         val app = ApplicationOut(name, serviceName, spec.mainClass?.toFqn(), spec.module?.name, spec.modules.map { it.name })
         runs += AppRun(app, if (nameNote == null) spec else spec.copy(note = listOfNotNull(spec.note, nameNote).joinToString(" / ")), spec.modules.sumOf { it.classDirs.size }, spec.bootJars.size, srcRoots.size, indexer.droppedNonFunction, pruned.droppedFunctions)

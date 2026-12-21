@@ -116,6 +116,15 @@ v1(서비스 하나 = 파일 하나, `service` 필드) 파일도 뷰어는 계�
 
 인터셉터·필터·AOP 는 코드에서 부르는 게 아니라 Spring 이 실행 앞뒤에 끼워 넣는 것이라 `calls` 가 아닌 `wiring` 에 둔다. Neo4j 에서는 `(target)-[:APPLIES {kind}]->(component)` 처럼 `CALLS` 와 다른 관계로 넣고, "이 API 수행 시 나는 오류코드" 를 찾을 때는 `[:CALLS|APPLIES*]` 로 함께 따라가야 인터셉터·필터·AOP 에서 던지는 오류가 잡힌다.
 
+### 함수가 안 이어질 때: `--explain`
+
+```bash
+java -jar indexer.jar --project-root . --base-package com.company --explain 'OrderService#cancel'
+```
+
+그 이름이 들어간 함수 안의 사내 패키지 호출을 줄마다 `최종 연결됨` / `빠짐: 이유` 로 화면과 `index-report-explain.txt` 에 적는다.
+이유: 생성자 호출, 단순 getter, 어느 함수 소속인지 못 찾음, 다른 파일에서 인라인된 줄, 부르는 쪽이 함수 노드가 아님, `--lib-functions` 필터 등.
+
 서비스 간 연결은 인덱서가 하지 않는다. 각 서비스는 자기 `ports` 만 내보내고, **서버의 Linker 가 같은 키끼리 잇는다** (아래 참고).
 
 ## 서버 Linker 매칭 규칙 (기존 서버에 구현할 부분)

@@ -89,6 +89,8 @@ class Indexer(
         val functions = functionsOut()
         val fnIds = functions.mapTo(HashSet()) { it.id }
         val allCalls = (calls + eventEdges).filter { it.from in fnIds && it.to in fnIds }
+        for (c in calls + eventEdges) if (Explain.on(c.from) && (c.from !in fnIds || c.to !in fnIds))
+            Explain.log(c.from, c.line, Explain.short(c.to), "빠짐: " + if (c.from !in fnIds) "부르는 쪽이 함수 노드가 아님 (생성자·init 블록·프로퍼티 초기화 등)" else "받는 쪽이 함수 노드가 아님")
         val applies = wiring.filter { it.from in fnIds && it.to in fnIds }.map { w ->
             val d = w.detail.orEmpty()
             WiringOut(target = w.from, component = w.to, kind = w.kind, componentClass = d["component"] as String,
@@ -127,7 +129,14 @@ class Indexer(
         for (c in repo.classes.values) {
             val own = OwnLines(c.node.sourceDebug)
             for (m in c.node.methods) {
-                val real = norm.realOf(c.name, m) ?: continue
+                val real = norm.realOf(c.name, m)
+                if (real == null) {
+                    val calls = m.instructions.toArray().filterIsInstance<MethodInsnNode>().filter { repo.isBase(it.owner) }
+                    if (calls.isNotEmpty() && Explain.on(c.name.toFqn() + "#" + m.name))
+                        for (ci in calls) Explain.log(c.name.toFqn() + "#" + m.name + "()", null, "${ci.owner.substringAfterLast('/')}.${ci.name}",
+                            "빠짐: 이 코드(${c.name.substringAfterLast('/')}.${m.name})가 어느 함수에 속하는지 못 찾음")
+                    continue
+                }
                 if (!norm.isAnonymous(c) && real == FnKey(c.name, m.name, m.desc) && isUserFunction(c, m)) declared[real] = c to m
                 val flow = MethodFlow(c.name, m, repo)
                 var line: Int? = null
@@ -135,6 +144,8 @@ class Indexer(
                     when (insn) {
                         is LineNumberNode -> { line = insn.line; if (own.contains(insn.line)) fnLines.getOrPut(real) { mutableListOf() } += insn.line }
                         is MethodInsnNode -> if (own.contains(line)) callSites += CallSite(real, c, m, insn, line, flow)
+                            else if (Explain.on(real.id) && repo.isBase(insn.owner))
+                                Explain.log(real.id, line, "${insn.owner.substringAfterLast('/')}.${insn.name}", "빠짐: 다른 파일에서 인라인된 줄로 판단 (SMAP)")
                         is FieldInsnNode -> {
                             if (insn.opcode == Opcodes.GETSTATIC && insn.desc == "L${insn.owner};" && repo.isEnum(insn.owner))
                                 enumRefs.getOrPut(real) { mutableSetOf() } += V.EnumConst(insn.owner, insn.name)
@@ -175,18 +186,24 @@ class Indexer(
         val out = mutableListOf<CallOut>()
         val asyncClasses = repo.classes.values.filter { norm.isAsyncCoroutineClass(it) }.map { it.name }.toSet()
         for (cs in callSites) {
-            if (cs.name == "<init>") continue
+            val ex = Explain.on(cs.from.id)
+            val what = "${cs.owner.substringAfterLast('/')}.${cs.name}"
+            fun skip(why: String) { if (ex && repo.isBase(cs.owner)) Explain.log(cs.from.id, cs.line, what, "빠짐: $why") }
+            if (cs.name == "<init>") { skip("생성자 호출 (노드로 만들지 않음)"); continue }
             var owner = cs.owner; var name = cs.name; var desc = cs.desc
             if (name.startsWith("access\$") && repo.classes.containsKey(owner)) {
-                val t = norm.accessorTarget(owner, name, desc) ?: continue
+                val t = norm.accessorTarget(owner, name, desc) ?: run { skip("필드 접근자 access$") ; null } ?: continue
                 owner = t.owner; name = t.name; desc = t.desc
             }
             if (!repo.isBase(owner)) continue
-            if (norm.isLambdaName(name) || norm.isNoiseCallee(owner, name, desc)) continue
+            if (norm.isLambdaName(name)) { skip("람다 합성 메서드"); continue }
+            if (norm.isNoiseCallee(owner, name, desc)) { skip("단순 getter/setter·equals·copy 등으로 봄"); continue }
             val ownerClass = repo.classes[owner]
-            if (ownerClass != null && norm.isAnonymous(ownerClass)) continue
-            val callee = norm.realOf(owner, name, desc) ?: continue
-            if (callee == cs.from || callee.name == "<init>") continue
+            if (ownerClass != null && norm.isAnonymous(ownerClass)) { skip("익명 클래스의 메서드"); continue }
+            val callee = norm.realOf(owner, name, desc) ?: run { skip("부르는 대상이 어느 함수인지 못 찾음 (합성/브리지 메서드)"); null } ?: continue
+            if (callee == cs.from) { skip("자기 자신 호출"); continue }
+            if (callee.name == "<init>") { skip("생성자"); continue }
+            if (ex) Explain.log(cs.from.id, cs.line, what, "호출 기록 → ${Explain.short(callee.id)}")
             register(callee)
             val calleeAsync = repo.classes[callee.owner]?.method(callee.name, callee.desc)?.anns()?.has(SpringTypes.ASYNC) == true
             out += CallOut(cs.from.id, callee.id, "CALL", async = cs.inClass.name in asyncClasses || calleeAsync, line = cs.line)
