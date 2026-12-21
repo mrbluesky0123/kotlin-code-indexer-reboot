@@ -45,6 +45,8 @@ private const val SCHEDULES = "org/springframework/scheduling/annotation/Schedul
 private const val QUERYDSL_ENTITY_PATH = "com/querydsl/core/types/dsl/EntityPathBase"
 private val QUERYDSL_FACTORIES = listOf("com/querydsl/jpa/JPQLQueryFactory", "com/querydsl/jpa/impl/JPAQueryFactory", "com/querydsl/sql/SQLQueryFactory")
 
+private const val CONFIG_PROPS = "org/springframework/boot/context/properties/ConfigurationProperties"
+
 class Indexer(
     private val repo: ClassRepo,
     private val config: Config,
@@ -654,6 +656,7 @@ class Indexer(
         val topics = u.topic.map { topicOf(it, u.from) }
         return topics.map { (t, conf) ->
             if (conf == "UNRESOLVED") unresolved += UnresolvedOut(u.from.id, "KAFKA_TOPIC", t.raw, "발행 토픽을 해석하지 못함" + missingNote(t.raw))
+            if (Explain.on(u.from.id)) Explain.log(u.from.id, u.line, "Kafka 발행", "OUT 포트: 토픽 ${t.value ?: "미해결"} (원문 ${t.raw})" + (u.viaFunction?.let { " · 래퍼 ${Explain.short(it.id)}" } ?: ""))
             PortOut("OUT", "KAFKA", u.from.id, topic = t, messageType = msg, viaFunction = u.viaFunction?.id, line = u.line,
                 confidence = if (conf == "EXACT" && msg == null) "PARTIAL" else conf)
         }
@@ -674,9 +677,50 @@ class Indexer(
             } else TopicOut(null, "field:${v.owner.toFqn()}.${v.name}") to "UNRESOLVED"
         }
         is V.Param -> TopicOut(null, "param#${v.index} of ${fn.id}") to "UNRESOLVED"
-        is V.Ret -> TopicOut(null, "call:${v.owner.toFqn()}.${v.name}()") to "UNRESOLVED"
+        is V.Ret -> configPropertyKey(v.owner, v.name)?.let { key ->
+            val raw = "\${$key}"
+            val r = config.resolve(raw)
+            TopicOut(r, raw) to if (r != null) "EXACT" else "UNRESOLVED"
+        } ?: (TopicOut(null, "call:${v.owner.toFqn()}.${v.name}()") to "UNRESOLVED")
         else -> TopicOut(null, "unknown") to "UNRESOLVED"
     }
+
+    /**
+     * @ConfigurationProperties 클래스의 getter 호출 → 설정 키. props.orderPaid → kafka.topic.order-paid
+     * prefix 는 ① 클래스의 @ConfigurationProperties ② 그 타입을 돌려주는 @Bean @ConfigurationProperties 메서드
+     * ③ 중첩 클래스면 바깥 프로퍼티 클래스의 필드 이름을 이어붙인다 (props.retry.orderRetry → kafka.topic.retry.order-retry)
+     */
+    private fun configPropertyKey(owner: String, getter: String): String? {
+        val prop = when {
+            getter.startsWith("get") && getter.length > 3 -> getter.substring(3).replaceFirstChar { it.lowercase() }
+            getter.startsWith("is") && getter.length > 2 -> getter
+            else -> return null
+        }
+        val c = repo.classes[owner] ?: return null
+        if (c.node.fields.none { it.name == prop }) return null
+        val prefix = propsPrefix(owner, 0) ?: return null
+        return listOf(prefix, kebab(prop)).filter { it.isNotEmpty() }.joinToString(".")
+    }
+
+    private val prefixCache = HashMap<String, String?>()
+    private fun propsPrefix(owner: String, depth: Int): String? = prefixCache.getOrPut(owner) {
+        if (depth > 4) return@getOrPut null
+        val c = repo.classes[owner] ?: return@getOrPut null
+        c.node.anns().find(CONFIG_PROPS)?.let { return@getOrPut it.string("prefix", "value") ?: "" }
+        for (k in repo.classes.values) for (m in k.node.methods) {
+            if (Type.getReturnType(m.desc).let { it.sort == Type.OBJECT && it.internalName == owner })
+                m.anns().find(CONFIG_PROPS)?.let { return@getOrPut it.string("prefix", "value") ?: "" }
+        }
+        for (k in repo.classes.values) if (k.name != owner) for (f in k.node.fields) {
+            if (f.desc == "L$owner;" && f.access and Opcodes.ACC_STATIC == 0) {
+                val p = propsPrefix(k.name, depth + 1) ?: continue
+                return@getOrPut listOf(p, kebab(f.name)).filter { it.isNotEmpty() }.joinToString(".")
+            }
+        }
+        null
+    }
+
+    private fun kebab(s: String) = s.replace(Regex("([a-z0-9])([A-Z])"), "$1-$2").lowercase()
 
     /** 필드에 연결된 @Value("${...}") — 필드 자체 또는 생성자 파라미터(코틀린 기본 위치)에 붙은 것. */
     private fun valueAnnotation(owner: String, field: String): String? {

@@ -538,4 +538,26 @@ class FixtureGoldenTest {
             g.assertCall(onPaid, "com.company.point.PointCalculator#invoke(long)")
         }
     }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+    @DisplayName("토픽이 @ConfigurationProperties + @PropertySource(yml) 에 있을 때")
+    inner class KafkaTopicFromProperties {
+        private val g by lazy { graph("order-service") }
+        private fun topicOf(fn: String) = g.ports.singleOrNull { it.kind == "KAFKA" && it.dir == "OUT" && it.fn == fn }
+            ?: fail("OUT 포트 없음 $fn: ${g.ports.filter { it.kind == "KAFKA" }.map { it.fn }}")
+
+        @Test
+        fun `send(props·x, key, value) 의 토픽을 별도 yml 에서 푼다`() {
+            val p = topicOf("com.company.order.event.OrderPaidProducer#paid(com.company.order.event.OrderPaid)")
+            assertEquals("order.paid", p.topic?.value)
+            assertEquals("\${kafka.topic.order-paid}", p.topic?.raw)
+        }
+
+        @Test
+        fun `중첩 프로퍼티 클래스도 prefix 를 이어붙인다`() {
+            val p = topicOf("com.company.order.event.OrderPaidProducer#retry(com.company.order.event.OrderPaid)")
+            assertEquals("order.retry", p.topic?.value)
+        }
+    }
 }

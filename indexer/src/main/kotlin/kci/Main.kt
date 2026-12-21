@@ -7,6 +7,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import kci.analysis.Indexer
 import kci.input.AppSpec
 import kci.input.Config
+import kci.input.PropertySources
 import kci.input.ProjectScanner
 import kci.analysis.toFqn
 import kci.output.ApplicationOut
@@ -181,7 +182,10 @@ fun runIndex(
         spec.modules.forEach { m -> m.classDirs.forEach { repo.loadProjectDir(it, m.name) } }
         spec.modules.forEach { m -> m.generatedClassDirs.forEach { repo.loadHeaderDir(it) } }
         spec.bootJars.forEach { runCatching { repo.loadBootJar(it) }.onFailure { e -> System.err.println("[indexer] bootJar 읽기 실패 ${it.name}: ${e.message}") } }
-        val config = Config.load(spec.modules.flatMap { it.resources }, props)   // 앱 모듈 설정이 먼저(우선), --props 가 최우선
+        val baseConfig = Config.load(spec.modules.flatMap { it.resources }, props)   // 앱 모듈 설정이 먼저(우선), --props 가 최우선
+        val ps = PropertySources.find(repo, spec.modules, spec.bootJars, baseConfig)
+        ps.notes.forEach { System.err.println("[indexer] $it") }
+        val config = baseConfig.withLowerPriority(ps.files)
         val (name, serviceName, nameNote) = nm
         val srcRoots = spec.modules.flatMap { it.sourceRoots } + extraSources.filter { it.isDirectory }
         val sources = if (withSource) SourceMapper(root, srcRoots) else null

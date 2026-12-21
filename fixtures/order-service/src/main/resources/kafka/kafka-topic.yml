@@ -1,0 +1,5 @@
+kafka:
+  topic:
+    order-paid: order.paid
+    retry:
+      order-retry: order.retry

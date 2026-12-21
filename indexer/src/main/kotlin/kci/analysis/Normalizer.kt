@@ -156,8 +156,10 @@ class Normalizer(private val repo: ClassRepo) {
         // null 체크(Intrinsics.checkNotNull*, lateinit 미초기화 예외)는 무시, areEqual 같은 비교는 로직으로 본다
         val hasCall = real.any { it is MethodInsnNode && !(it.owner == "kotlin/jvm/internal/Intrinsics" && (it.name.startsWith("check") || it.name.startsWith("throw"))) }
         // 분기가 있으면 계산 로직이 있는 getter (예: val isNew get() = id == null) → 남긴다
-        val hasBranch = real.any { it is org.objectweb.asm.tree.JumpInsnNode }
-        return hasField && !hasCall && !hasBranch && real.size <= 8
+        // lateinit getter 는 "null 이면 미초기화 예외" 분기 하나를 갖는다 → 그건 로직으로 보지 않는다
+        val lateinit = real.any { it is MethodInsnNode && it.owner == "kotlin/jvm/internal/Intrinsics" && it.name == "throwUninitializedPropertyAccessException" }
+        val hasBranch = real.any { it is org.objectweb.asm.tree.JumpInsnNode && !(lateinit && (it.opcode == Opcodes.IFNULL || it.opcode == Opcodes.IFNONNULL)) }
+        return hasField && !hasCall && !hasBranch && real.size <= (if (lateinit) 12 else 8)
     }
 
     /** access$foo 접근자의 실제 대상. 필드 접근자면 null. */

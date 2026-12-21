@@ -22,8 +22,12 @@ class Config(
         return listOf(key, up.replace('.', '_').replace("-", ""), up.replace('.', '_').replace('-', '_')).distinct()
     }
 
+    /** Spring relaxed binding: order-created / orderCreated / order_created / ORDERCREATED 를 같은 키로 본다 */
+    private val canon: Map<String, String> by lazy { values.keys.associateBy { canonical(it) } }
+    private fun canonical(k: String) = k.lowercase().replace("-", "").replace("_", "")
+
     private fun lookup(key: String): String? =
-        envNames(key).firstNotNullOfOrNull { overrides[it] } ?: values[key] ?: values[relaxed(key)]
+        envNames(key).firstNotNullOfOrNull { overrides[it] } ?: values[key] ?: values[relaxed(key)] ?: canon[canonical(key)]?.let { values[it] }
     // 인덱서를 돌리는 CI 의 환경변수는 일부러 안 본다: 배포 환경과 달라서 틀린 토픽으로 조용히 이어질 수 있음
 
     /** 치환에 필요한데 어디에도 값이 없는 키들 (미해결 사유 표시용) */
@@ -42,6 +46,14 @@ class Config(
             s = s.replaceRange(m.range, v)
         }
         return if (PLACEHOLDER.containsMatchIn(s)) null else s
+    }
+
+    /** @PropertySource 파일 등 application.yml 보다 우선순위가 낮은 설정을 더한다 (없는 키만). */
+    fun withLowerPriority(files: List<File>): Config {
+        if (files.isEmpty()) return this
+        val merged = LinkedHashMap(values)
+        loadProps(files).forEach { (k, v) -> merged.putIfAbsent(k, v) }
+        return Config(merged, overrides)
     }
 
     fun hasPlaceholder(raw: String) = PLACEHOLDER.containsMatchIn(raw)

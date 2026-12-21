@@ -116,6 +116,21 @@ v1(서비스 하나 = 파일 하나, `service` 필드) 파일도 뷰어는 계�
 
 인터셉터·필터·AOP 는 코드에서 부르는 게 아니라 Spring 이 실행 앞뒤에 끼워 넣는 것이라 `calls` 가 아닌 `wiring` 에 둔다. Neo4j 에서는 `(target)-[:APPLIES {kind}]->(component)` 처럼 `CALLS` 와 다른 관계로 넣고, "이 API 수행 시 나는 오류코드" 를 찾을 때는 `[:CALLS|APPLIES*]` 로 함께 따라가야 인터셉터·필터·AOP 에서 던지는 오류가 잡힌다.
 
+### 토픽을 프로퍼티 클래스에서 가져올 때 (`@ConfigurationProperties` + `@PropertySource`)
+
+```kotlin
+@ConfigurationProperties(prefix = "kafka.topic") class KafkaTopicProperties { lateinit var orderPaid: String; var retry = Retry() }
+@PropertySource(value = ["classpath:kafka/kafka-topic.yml"], factory = YamlPropertySourceFactory::class) @Configuration class KafkaProducerConfig
+kafkaTemplate.send(topics.orderPaid, key, value)        // → ${kafka.topic.order-paid}
+kafkaTemplate.send(topics.retry.orderRetry, key, value) // → ${kafka.topic.retry.order-retry}
+```
+
+- `@PropertySource` 에 적힌 파일(yml/properties)을 모듈 resources·bootJar 에서 찾아 읽는다. application.yml 보다 우선순위가 낮다(Spring 과 같음).
+  실행 로그에 `@PropertySource '...' → 파일 읽음 / 파일을 못 찾음` 이 찍힌다.
+- 프로퍼티 클래스의 getter 를 설정 키로 바꾼다: 클래스의 `@ConfigurationProperties`, 그 타입을 돌려주는 `@Bean @ConfigurationProperties` 메서드,
+  중첩 클래스는 바깥 클래스 필드 이름을 이어붙임. 키 이름은 relaxed binding (order-paid / orderPaid / order_paid 같은 키).
+- `--explain 발행함수` 로 `Kafka 발행 → OUT 포트: 토픽 X (원문 ${...})` 를 볼 수 있다.
+
 ### 토픽·URL 이 배포 환경변수에만 있을 때: `--props`
 
 `@KafkaListener(topics = ["${app.kafka.topic.x}"])` 처럼 값을 설정에서 가져오면 인덱서는 그 모듈의 `application*.yml` 에서 찾는다
