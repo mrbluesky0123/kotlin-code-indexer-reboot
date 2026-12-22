@@ -141,7 +141,7 @@ class Indexer(
                     continue
                 }
                 if (!norm.isAnonymous(c) && real == FnKey(c.name, m.name, m.desc) && isUserFunction(c, m)) declared[real] = c to m
-                if (Explain.on(real.id)) explainMethod(c, m, real)
+                if (Explain.on(real.id)) explainMethod(c, m, real, own)
                 val flow = MethodFlow(c.name, m, repo)
                 var line: Int? = null
                 for (insn in m.instructions) {
@@ -172,7 +172,7 @@ class Indexer(
     private val explainedClasses = HashSet<String>()
 
     /** --explain: 읽은 class 파일이 어디 것인지, 오래되지 않았는지, 바이트코드에 실제로 어떤 호출이 있는지. */
-    private fun explainMethod(c: LoadedClass, m: MethodNode, real: FnKey) {
+    private fun explainMethod(c: LoadedClass, m: MethodNode, real: FnKey, own: OwnLines) {
         val outer = real.owner
         if (explainedClasses.add(outer)) {
             val oc = repo.classes[outer] ?: c
@@ -189,6 +189,25 @@ class Indexer(
             .map { "${it.owner.substringAfterLast('/')}.${it.name}" }
         val where = if (c.name == real.owner && m.name == real.name) "" else " (${c.name.substringAfterLast('/')}.${m.name} 안)"
         Explain.note("${Explain.short(real.id)}$where: 바이트코드 안의 호출 ${calls.size}개 = ${calls.joinToString()}")
+        // 발행처럼 보이는 호출(send*, publish*, 또는 kafka 가 들어간 클래스)을 왜 발행으로 봤는지/안 봤는지
+        var line: Int? = null
+        for (insn in m.instructions) {
+            if (insn is LineNumberNode) line = insn.line
+            if (insn !is MethodInsnNode) continue
+            val looks = insn.name.startsWith("send") || insn.name.startsWith("publish") ||
+                (insn.owner.contains("kafka", ignoreCase = true) && !insn.name.startsWith("get") && !insn.name.startsWith("is") && insn.name != "<init>")
+            if (!looks || insn.owner.startsWith("kotlin/")) continue
+            val sig = "${insn.owner.toFqn()}.${insn.name}(${Type.getArgumentTypes(insn.desc).joinToString { it.className.substringAfterLast('.') }})"
+            val supers = repo.supertypes(insn.owner).drop(1).filter { it != "java/lang/Object" }
+            val verdict = when {
+                !own.contains(line) -> "버림: 다른 파일에서 인라인된 줄로 판단 (SMAP)"
+                insn.name == "send" && (insn.owner in SpringTypes.KAFKA_TEMPLATES || supers.any { it in SpringTypes.KAFKA_TEMPLATES }) ->
+                    if (insn.owner in SpringTypes.KAFKA_TEMPLATES) "발행으로 봄 (KafkaTemplate). 이 함수에 'Kafka 발행' 줄이 없으면 토픽이 파라미터라 이 함수를 부른 쪽에 포트가 생김" else "KafkaTemplate 을 상속한 클래스지만 지금은 발행으로 안 봄"
+                repo.isBase(insn.owner) -> "사내 클래스 호출: 그 안에서 KafkaTemplate.send 를 부르면 래퍼로 처리됨 (그 함수도 --explain 에 넣어 확인)"
+                else -> "발행으로 안 봄: KafkaTemplate 계열이 아님" + if (supers.isEmpty()) " (상위 타입 정보 없음: 라이브러리 jar 미로딩)" else " (상위: ${supers.take(6).joinToString { it.substringAfterLast('/') }})"
+            }
+            Explain.log(real.id, line, "send 판정 $sig", verdict)
+        }
     }
 
     /**
