@@ -131,6 +131,22 @@ kafkaTemplate.send(topics.retry.orderRetry, key, value) // → ${kafka.topic.ret
   중첩 클래스는 바깥 클래스 필드 이름을 이어붙임. 키 이름은 relaxed binding (order-paid / orderPaid / order_paid 같은 키).
 - `--explain 발행함수` 로 `Kafka 발행 → OUT 포트: 토픽 X (원문 ${...})` 를 볼 수 있다.
 
+### 환경별 설정: `--profile` (기본 `prod`)
+
+설정값은 이 프로필 기준으로 푼다. 팀마다 이름이 다르면(`real`, `prd` …) 맞춰서 준다.
+
+```bash
+java -jar indexer.jar \
+  --project-root . \
+  --base-package com.company \
+  --profile real
+```
+
+- 우선순위: `--props` > 활성 프로필(`application-real.yml`, yml 안의 `on-profile: real` 문서) > `application.yml` > 다른 프로필 파일(빈 키만 채움)
+- `spring.profiles.active` 도 이 값이 되므로 `@PropertySource("classpath:kafka-${spring.profiles.active}.yml")` 가 `kafka-real.yml` 로 풀린다.
+  그 파일이 없으면 비슷한 파일(`kafka-*.yml`) 중 이름순 첫 번째를 쓰고 로그에 남긴다.
+- 실행 로그 첫 줄에 `설정 프로필: real` 이 찍힌다.
+
 ### 토픽·URL 이 배포 환경변수에만 있을 때: `--props`
 
 `@KafkaListener(topics = ["${app.kafka.topic.x}"])` 처럼 값을 설정에서 가져오면 인덱서는 그 모듈의 `application*.yml` 에서 찾는다

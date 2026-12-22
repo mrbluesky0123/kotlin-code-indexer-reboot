@@ -35,13 +35,18 @@ object PropertySources {
         for ((loc, owner) in locations) {
             val path0 = loc.removePrefix("classpath*:").removePrefix("classpath:").removePrefix("file:").trimStart('/')
             val path = config.resolve(path0) ?: path0
-            val found = if (PH.containsMatchIn(path)) {
-                val rx = Regex(path.split(PH).joinToString("[^/]*") { Regex.escape(it) })
+            fun glob(p: String, why: String): File? {
+                val rx = Regex(p.split(PH).joinToString("[^/]*") { Regex.escape(it) })
                 val hits = roots.flatMap { r -> r.walkTopDown().filter { it.isFile && rx.matches(it.relativeTo(r).invariantSeparatorsPath) }.toList() }
                     .distinctBy { it.name }.sortedBy { it.name }
-                if (hits.size > 1) notes += "@PropertySource '$loc' ($owner): 경로의 변수를 못 풀어서 ${hits.joinToString { it.name }} 중 ${hits.first().name} 를 씀 (--props 로 덮어쓸 수 있음)"
-                hits.firstOrNull()
-            } else roots.map { File(it, path) }.firstOrNull { it.isFile } ?: fromJars(bootJars, path)
+                if (hits.isNotEmpty()) notes += "@PropertySource '$loc' ($owner): $why ${hits.joinToString { it.name }} 중 ${hits.first().name} 를 씀 (--profile 로 환경을 고르세요)"
+                return hits.firstOrNull()
+            }
+            val exact = if (PH.containsMatchIn(path)) null else roots.map { File(it, path) }.firstOrNull { it.isFile } ?: fromJars(bootJars, path)
+            val found = exact
+                ?: if (PH.containsMatchIn(path)) glob(path, "경로의 변수를 못 풀어서")
+                else if (PH.containsMatchIn(path0)) glob(path0, "$path 가 없어서 (프로필 이름이 다른 듯)")
+                else null
             if (found == null) notes += "@PropertySource '$loc' ($owner): 파일을 못 찾음"
             else { files += found; notes += "@PropertySource '$loc' ($owner) → ${found.name} 읽음" }
         }

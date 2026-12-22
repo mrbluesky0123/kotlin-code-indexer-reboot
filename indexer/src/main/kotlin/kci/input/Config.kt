@@ -77,25 +77,47 @@ class Config(
         }
         private val yaml = ObjectMapper(YAMLFactory())
 
-        fun load(files: List<File>, overrides: Map<String, String> = emptyMap()): Config {
-            val base = mutableMapOf<String, String>()
-            val profiles = mutableMapOf<String, String>()
-            // 기본 파일(application.yml) 먼저, 그다음 프로파일 파일
-            files.sortedBy { if (it.nameWithoutExtension.contains('-')) 1 else 0 }.forEach { f ->
-                val target = if (f.nameWithoutExtension.contains('-')) profiles else base
+        /**
+         * 우선순위 (Spring 과 같게): --props > 활성 프로필(application-prod.yml, on-profile: prod 문서) > application.yml
+         * 그 밖의 프로필 파일 값은 어디에도 없는 키만 채운다 (미해결을 줄이려고).
+         * 활성 프로필은 spring.profiles.active 로도 넣어서 @PropertySource("kafka-${spring.profiles.active}.yml") 같은 경로가 풀리게 한다.
+         */
+        fun load(files: List<File>, overrides: Map<String, String> = emptyMap(), profiles: List<String> = emptyList()): Config {
+            val base = LinkedHashMap<String, String>()
+            val active = profiles.associateWith { LinkedHashMap<String, String>() }
+            val others = LinkedHashMap<String, String>()
+            fun profileOf(f: File) = f.nameWithoutExtension.substringAfter('-', "").takeIf { it.isNotEmpty() }
+            for (f in files.sortedBy { if (profileOf(it) == null) 0 else 1 }) {
+                val fp = profileOf(f)
+                val fileTarget = when { fp == null -> base; fp in active -> active.getValue(fp); else -> others }
                 runCatching {
                     if (f.extension == "properties") {
                         java.util.Properties().apply { f.inputStream().use { load(it) } }
-                            .forEach { (k, v) -> target.putIfAbsent(k.toString(), v.toString()) }
+                            .forEach { (k, v) -> fileTarget.putIfAbsent(k.toString(), v.toString()) }
                     } else {
-                        // 멀티 도큐먼트(---) 지원
-                        yaml.readerFor(JsonNode::class.java).readValues<JsonNode>(f).readAll()
-                            .forEach { flatten("", it, target) }
+                        // 멀티 도큐먼트(---): spring.config.activate.on-profile / spring.profiles 가 붙은 문서는 그 프로필 값으로
+                        for (doc in yaml.readerFor(JsonNode::class.java).readValues<JsonNode>(f).readAll()) {
+                            val flat = LinkedHashMap<String, String>()
+                            flatten("", doc, flat)
+                            val on = (flat["spring.config.activate.on-profile"] ?: flat["spring.profiles"])
+                                ?.split(',')?.map { it.trim().removePrefix("!") }?.filter { it.isNotEmpty() }
+                            val target = when {
+                                on == null -> fileTarget
+                                on.any { it in active } -> active.getValue(on.first { it in active })
+                                else -> others
+                            }
+                            flat.forEach { (k, v) -> target.putIfAbsent(k, v) }
+                        }
                     }
                 }
             }
-            profiles.forEach { (k, v) -> base.putIfAbsent(k, v) }
-            return Config(base, overrides)
+            val merged = LinkedHashMap<String, String>()
+            for (p in profiles.reversed()) active.getValue(p).forEach { (k, v) -> merged.putIfAbsent(k, v) }   // 뒤에 적은 프로필이 우선
+            base.forEach { (k, v) -> merged.putIfAbsent(k, v) }
+            others.forEach { (k, v) -> merged.putIfAbsent(k, v) }
+            val ov = LinkedHashMap(overrides)
+            if (profiles.isNotEmpty()) ov.putIfAbsent("spring.profiles.active", profiles.joinToString(","))
+            return Config(merged, ov)
         }
 
         private fun flatten(prefix: String, node: JsonNode?, out: MutableMap<String, String>) {
